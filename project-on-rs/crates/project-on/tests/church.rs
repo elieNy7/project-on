@@ -124,9 +124,9 @@ fn the_live_verse_becomes_a_quote_image_to_copy_or_project() {
     h.run_ok();
     h.get_by_label("Bible").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").click();
+    h.get_by_label_contains("référence").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").type_text("Jean 3:16");
+    h.get_by_label_contains("référence").type_text("Jean 3:16");
     h.run_ok();
     h.key_press(Key::Enter);
     h.run_ok();

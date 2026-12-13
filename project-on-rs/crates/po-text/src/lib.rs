@@ -18,7 +18,9 @@ pub mod srt;
 mod titles;
 mod words;
 
-pub use bible::{BibleReference, Book, looks_like_reference, match_book, parse_reference};
+pub use bible::{
+    BibleReference, Book, looks_like_reference, match_book, match_book_in, parse_reference, parse_reference_in,
+};
 pub use clean::{clean_text, html_unescape};
 pub use fold::fold;
 pub use hymn::{is_chorus, stanza_labels, strip_hymn_projection_label};

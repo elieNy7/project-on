@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use po_db::{BookHit, Database, Hymn, HymnHit, Mode, ParagraphHit, ParagraphSearch, SermonFilter};
-use po_text::{fold, looks_like_reference, parse_reference};
+use po_text::{fold, looks_like_reference, parse_reference_in};
 
 pub mod words;
 
@@ -32,6 +32,8 @@ pub enum Target {
         book: i64,
         chapter: i64,
         verse: Option<i64>,
+        /// Le dernier verset d'une plage tapée (« Jean 3:16-18 »).
+        verse_end: Option<i64>,
     },
     Sermon {
         sermon_id: i64,
@@ -190,7 +192,13 @@ impl Searcher {
                 kind: Kind::Bible,
                 title: format!("{} {chapter}:{verse}", names.get(book).cloned().unwrap_or_else(|| book.to_string())),
                 subtitle: one_line(text, 140),
-                target: Target::Verse { translation, book: *book, chapter: *chapter, verse: Some(*verse) },
+                target: Target::Verse {
+                    translation,
+                    book: *book,
+                    chapter: *chapter,
+                    verse: Some(*verse),
+                    verse_end: None,
+                },
             })
             .collect()
     }
@@ -210,7 +218,9 @@ impl Searcher {
             .into_iter()
             .map(|b| po_text::Book { id: b.id, name: b.name })
             .collect();
-        if let Some(r) = parse_reference(query, &books) {
+        let lang =
+            self.db.list_translations().unwrap_or_default().into_iter().find(|t| t.id == tid).and_then(|t| t.lang);
+        if let Some(r) = parse_reference_in(query, &books, lang.as_deref()) {
             let mut subtitle = "Ouvrir le chapitre".to_string();
             if let Some(verse) = r.verse {
                 let verses = self.db.list_translation_verses(tid, r.book_id, i64::from(r.chapter)).unwrap_or_default();
@@ -227,6 +237,7 @@ impl Searcher {
                     book: r.book_id,
                     chapter: i64::from(r.chapter),
                     verse: r.verse.map(i64::from),
+                    verse_end: r.verse_end.map(i64::from),
                 },
             }];
         }
