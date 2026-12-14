@@ -273,7 +273,6 @@ const GOLD: Rgba = Rgba::rgb(0xe7, 0xc0, 0x7e);
 const ORANGE: Rgba = Rgba::rgb(0xf2, 0x8c, 0x45);
 const WHITE: Rgba = Rgba::WHITE;
 const SOFT: Rgba = Rgba::new(255, 255, 255, 200);
-const INK: Rgba = Rgba::rgb(0x0b, 0x12, 0x17);
 const SHADE: Rgba = Rgba::new(0, 0, 0, 150);
 
 impl LowerThirdStyle {
