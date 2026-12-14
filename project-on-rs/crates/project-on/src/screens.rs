@@ -80,16 +80,28 @@ pub fn choose<'a>(screens: &'a [Screen], preferred: &str) -> Option<&'a Screen> 
     screens.iter().max_by_key(|s| s.area())
 }
 
-/// Pose la fenêtre `title` exactement sur l'écran, au premier plan. Faux tant qu'elle n'existe pas.
+/// Pose la fenêtre `title` exactement sur l'écran, au premier plan, si elle n'y est plus. Faux tant
+/// qu'elle n'existe pas. `activate` : elle prend le clavier (la première pose seulement : ensuite,
+/// la régie garde la main).
 #[cfg(windows)]
-pub fn place(title: &str, screen: &Screen) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, HWND_TOPMOST, SWP_SHOWWINDOW, SetWindowPos};
+pub fn place(title: &str, screen: &Screen, activate: bool) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos,
+    };
     use windows::core::HSTRING;
     // SAFETY : appels Win32 sur une fenêtre de ce processus, retrouvée par son titre.
     unsafe {
         let Ok(hwnd) = FindWindowW(None, &HSTRING::from(title)) else { return false };
         if hwnd.0.is_null() {
             return false;
+        }
+        let mut rect = RECT::default();
+        let (right, bottom) = (screen.x + screen.width as i32, screen.y + screen.height as i32);
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && (rect.left, rect.top, rect.right, rect.bottom) == (screen.x, screen.y, right, bottom)
+        {
+            return true;
         }
         SetWindowPos(
             hwnd,
@@ -98,16 +110,33 @@ pub fn place(title: &str, screen: &Screen) -> bool {
             screen.y,
             screen.width as i32,
             screen.height as i32,
-            SWP_SHOWWINDOW,
+            if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE },
         )
         .is_ok()
     }
 }
 
 #[cfg(not(windows))]
-pub fn place(_title: &str, _screen: &Screen) -> bool {
+pub fn place(_title: &str, _screen: &Screen, _activate: bool) -> bool {
     true
 }
+
+/// Pendant la projection, Windows ne met ni l'écran ni le poste en veille (pas d'économiseur
+/// d'écran au milieu du culte). `false` rend la main à Windows.
+#[cfg(windows)]
+pub fn keep_awake(on: bool) {
+    use windows::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+    let flags = if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+    // SAFETY : un simple réglage du fil d'exécution, sans pointeur.
+    unsafe {
+        SetThreadExecutionState(flags);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn keep_awake(_on: bool) {}
 
 #[cfg(test)]
 mod tests {

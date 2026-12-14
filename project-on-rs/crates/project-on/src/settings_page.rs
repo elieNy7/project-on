@@ -1061,6 +1061,57 @@ fn projection_tab(
         };
         set_3(draft, "identification", json!(key));
     }
+    local_projection_group(ui, draft);
+}
+
+/// Réglages → Projection : l'écran de la salle, comme un diaporama PowerPoint.
+fn local_projection_group(ui: &mut Ui, draft: &mut Settings) {
+    use crate::projector::{Idle, KEY, LocalSettings};
+
+    let before = LocalSettings::from_section(draft.other.get(SECTION_3));
+    let mut local = before.clone();
+    group(
+        ui,
+        "Écran de la salle",
+        "La projection est toujours en plein écran, sans bord, comme un diaporama PowerPoint. Dans la \
+         projection : B ou « . » écran noir, T masquer le texte, Début / Fin premier et dernier slide, un \
+         numéro puis Entrée pour aller à ce slide, Échap pour revenir à la régie.",
+        |ui| {
+            row(ui, "Quand rien n'est au direct", |ui| {
+                let options: Vec<(Idle, &str)> = Idle::ALL.iter().map(|i| (*i, i.label())).collect();
+                egui::ComboBox::from_id_salt("ecran-repos").selected_text(local.idle.label()).width(240.0).show_ui(
+                    ui,
+                    |ui| {
+                        for (idle, name) in &options {
+                            if ui.selectable_label(local.idle == *idle, *name).clicked() {
+                                local.idle = *idle;
+                            }
+                        }
+                    },
+                );
+            });
+            row(ui, "Zone de sécurité", |ui| {
+                ui.add(egui::Slider::new(&mut local.safe_margin, 0.0..=10.0).step_by(0.5).suffix(" % des bords"))
+                    .on_hover_text("Pour un vidéoprojecteur qui rogne les bords de l'image.");
+            });
+            row(ui, "Fondu au noir", |ui| {
+                ui.add(egui::Slider::new(&mut local.fade_seconds, 0.0..=2.0).step_by(0.1).suffix(" s"))
+                    .on_hover_text("À l'ouverture, à la fermeture et pour l'écran noir (0 : sans fondu).");
+            });
+            row(ui, "Veille de Windows", |ui| {
+                ui.checkbox(&mut local.keep_awake, "Empêcher la veille et l'économiseur d'écran pendant la projection");
+            });
+            row(ui, "Rappel des touches", |ui| {
+                ui.checkbox(&mut local.key_hint, "L'afficher 3 secondes à l'ouverture (un seul écran)");
+            });
+            if local != LocalSettings::default() && ui.button("Valeurs par défaut").clicked() {
+                local = LocalSettings::default();
+            }
+        },
+    );
+    if local != before {
+        set_3(draft, KEY, local.to_value());
+    }
 }
 
 /// Les trois habillages de la rubrique.
