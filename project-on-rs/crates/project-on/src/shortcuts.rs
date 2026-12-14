@@ -16,6 +16,7 @@ pub enum Action {
     NextSlide,
     PrevSlide,
     Hide,
+    Black,
     Projection,
     GlobalSearch,
     Search,
@@ -34,11 +35,12 @@ pub enum Action {
 }
 
 /// (action, identifiant de la 2.8, libellé, touche par défaut).
-pub const ACTIONS: [(Action, &str, &str, &str); 19] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 20] = [
     (Action::Take, "take", "Envoyer l'aperçu au direct", "F2"),
     (Action::NextSlide, "next_slide", "Slide suivant (télécommande)", "PgDown"),
     (Action::PrevSlide, "prev_slide", "Slide précédent (télécommande)", "PgUp"),
     (Action::Hide, "hide", "Masquer / afficher le texte", "B"),
+    (Action::Black, "black", "Écran noir de la salle / le rallumer", "."),
     (Action::Projection, "projection", "Ouvrir / fermer la projection", "F5"),
     (Action::GlobalSearch, "global_search", "Recherche globale", "Ctrl+K"),
     (Action::Search, "search", "Rechercher dans la bibliothèque", "Ctrl+F"),

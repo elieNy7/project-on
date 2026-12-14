@@ -88,6 +88,8 @@ pub struct Stage {
     animation: Option<(Animation, f64)>,
     hidden: bool,
     hidden_since: f64,
+    /// Le dernier slide montré avant d'effacer le direct : son fond sert d'écran de repos.
+    resting: Option<Arc<Frame>>,
 }
 
 impl Stage {
@@ -104,7 +106,23 @@ impl Stage {
     }
 
     pub fn clear(&mut self) {
-        *self = Stage { hidden: self.hidden, hidden_since: self.hidden_since, ..Stage::default() };
+        let resting = self.current.take().or_else(|| self.previous.take()).or_else(|| self.resting.take());
+        *self = Stage { hidden: self.hidden, hidden_since: self.hidden_since, resting, ..Stage::default() };
+    }
+
+    /// Rien au direct : l'écran peut montrer un écran de repos.
+    pub fn idle(&self) -> bool {
+        self.current.is_none()
+    }
+
+    /// L'écran de repos « fond du design » : le fond du dernier slide, sans texte (noir si rien n'a
+    /// encore été projeté).
+    pub fn paint_resting(&self, painter: &Painter, area: Rect) {
+        painter.rect_filled(area, 0.0, Color32::BLACK);
+        if let Some(frame) = self.resting.as_deref() {
+            let screen = fit(area, frame.list.width, frame.list.height);
+            painter.image(frame.backdrop.id(), screen, FULL_UV, Color32::WHITE);
+        }
     }
 
     pub fn current(&self) -> Option<&Frame> {

@@ -138,6 +138,14 @@ pub struct App {
     pub tunings: po_design::tuning::Tunings,
     /// Les réglages de la projection Web (par-dessus le design de la salle).
     pub web_projection: po_design::web::WebProjection,
+    /// Les réglages de la projection locale (écran de repos, zone de sécurité, fondus, veille).
+    pub local_projection: crate::projector::LocalSettings,
+    /// L'écran noir (B dans la projection).
+    blackout: crate::projector::Blackout,
+    /// L'écran d'accueil de l'église dessiné pour l'écran de repos, et sa taille.
+    welcome: Option<((u32, u32), egui::TextureHandle)>,
+    /// La veille de Windows est empêchée.
+    awake: bool,
     pub designs: DesignsView,
     /// Un design de salle essayé dans l'Aperçu (bibliothèque de designs).
     pub preview_design: Option<RoomDesign>,
@@ -292,6 +300,10 @@ impl App {
             subtitles_backwards: false,
             tunings: po_design::tuning::Tunings::default(),
             web_projection: po_design::web::WebProjection::default(),
+            local_projection: crate::projector::LocalSettings::default(),
+            blackout: crate::projector::Blackout::default(),
+            welcome: None,
+            awake: false,
             designs,
             preview_design: None,
             ndi: false,
@@ -409,6 +421,10 @@ impl App {
         self.tunings = po_design::tuning::Tunings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         self.web_projection =
             po_design::web::WebProjection::from_section(loaded.other.get(crate::settings_page::SECTION_3));
+        self.local_projection =
+            crate::projector::LocalSettings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
+        // Le profil de l'église a pu changer : l'écran d'accueil sera redessiné.
+        self.welcome = None;
         self.designs.tuned =
             [self.tunings.subtitles.enabled, self.tunings.broadcast.enabled, self.tunings.lower_third.enabled];
         // Les sous-titres sont recalculés avec leurs nouveaux réglages (capitales comprises).
@@ -729,7 +745,12 @@ impl App {
 
     /// La taille de rendu : celle du plus grand écran de projection ouvert, sinon 1920 × 1080.
     fn render_size(&self) -> (u32, u32) {
-        self.projectors.iter().map(Projector::render_size).max_by_key(|(w, h)| w * h).unwrap_or((1920, 1080))
+        self.projectors
+            .iter()
+            .filter(|p| !p.closing())
+            .map(Projector::render_size)
+            .max_by_key(|(w, h)| w * h)
+            .unwrap_or((1920, 1080))
     }
 
     fn render(&mut self, target: Target) {
@@ -1155,6 +1176,57 @@ impl App {
         self.live_stage.hidden()
     }
 
+    /// B dans la projection : l'écran de la salle passe au noir en fondu, ou en revient.
+    pub fn toggle_black(&mut self) {
+        let now = self.ctx.input(|i| i.time);
+        self.blackout.toggle(now, self.local_projection.fade_seconds);
+        self.status = if self.blackout.on { "Écran noir".into() } else { "Écran rallumé".into() };
+    }
+
+    pub fn black(&self) -> bool {
+        self.blackout.on
+    }
+
+    /// Windows ne se met pas en veille tant qu'une projection est ouverte (si le réglage le veut).
+    fn sync_awake(&mut self) {
+        let want = self.local_projection.keep_awake && self.projecting();
+        if want != self.awake {
+            crate::screens::keep_awake(want);
+            self.awake = want;
+        }
+    }
+
+    /// L'écran d'accueil de l'église, dessiné à la taille de la projection quand il sert d'écran de
+    /// repos.
+    fn prepare_welcome(&mut self) {
+        if self.local_projection.idle != crate::projector::Idle::Welcome || !self.projecting() {
+            return;
+        }
+        let size = self.render_size();
+        if self.welcome.as_ref().is_some_and(|(s, _)| *s == size) {
+            return;
+        }
+        let profile = po_design::church::ChurchProfile::from_settings(self.settings.other.get("church"));
+        let (w, h) = size;
+        match self
+            .hub
+            .render_list_rgba(w, h, |fonts| po_layout::church::layout_welcome(fonts, &profile, w as f32, h as f32))
+        {
+            Ok(rgba) => {
+                let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
+                let texture = self.ctx.load_texture("projection-accueil", image, egui::TextureOptions::LINEAR);
+                self.welcome = Some((size, texture));
+            }
+            Err(e) => {
+                po_core::journal::line(&format!("écran de repos : accueil impossible ({e})"));
+                // Pas de nouvel essai à chaque image : l'écran reste noir.
+                let blank = egui::ColorImage::filled([1, 1], egui::Color32::BLACK);
+                self.welcome =
+                    Some((size, self.ctx.load_texture("projection-accueil", blank, egui::TextureOptions::LINEAR)));
+            }
+        }
+    }
+
     /// Le message de la barre d'état.
     pub fn status(&self) -> &str {
         &self.status
@@ -1162,22 +1234,36 @@ impl App {
 
     /// F5 : ouvre la projection sur l'écran des réglages, ou ferme toutes les projections.
     pub fn toggle_projection(&mut self) {
-        if self.projectors.is_empty() {
+        if !self.projecting() {
+            // Une projection encore en fondu de fermeture laisse la place à la nouvelle.
+            self.projectors.clear();
             let projector =
                 if self.windowed_projection { Projector::windowed() } else { Projector::open(&self.display_screen) };
             self.open_projector(projector);
         } else {
-            self.projectors.clear();
+            let now = self.ctx.input(|i| i.time);
+            for p in &mut self.projectors {
+                p.close(now);
+            }
+            self.drop_closed(now);
             self.status = "Projection fermée".into();
             self.render(Target::Live);
             self.render(Target::Preview);
         }
     }
 
+    /// Retire les projections dont le fondu de fermeture est fini.
+    fn drop_closed(&mut self, now: f64) {
+        let settings = &self.local_projection;
+        self.projectors.retain(|p| !p.closed(settings, now));
+    }
+
     /// Ouvre (ou ferme, s'il projette déjà) une projection sur un écran précis.
     pub fn toggle_projector(&mut self, projector: Projector) {
-        if let Some(i) = self.projectors.iter().position(|p| *p == projector) {
-            self.projectors.remove(i);
+        if let Some(i) = self.projectors.iter().position(|p| *p == projector && !p.closing()) {
+            let now = self.ctx.input(|i| i.time);
+            self.projectors[i].close(now);
+            self.drop_closed(now);
             self.status = format!("Projection fermée : {}", projector.label());
             self.render(Target::Live);
             self.render(Target::Preview);
@@ -1187,6 +1273,8 @@ impl App {
     }
 
     fn open_projector(&mut self, projector: Projector) {
+        // La même fenêtre encore en fondu de fermeture est remplacée.
+        self.projectors.retain(|p| !(*p == projector && p.closing()));
         self.status = format!("Projection : {}", projector.label());
         self.projectors.push(projector);
         // La taille de rendu suit l'écran de projection.
@@ -1195,12 +1283,12 @@ impl App {
     }
 
     pub fn projecting(&self) -> bool {
-        !self.projectors.is_empty()
+        self.projectors.iter().any(|p| !p.closing())
     }
 
     /// Les écrans qui projettent, et la taille de rendu qui en découle.
     pub fn projection(&self) -> (usize, (u32, u32)) {
-        (self.projectors.len(), self.render_size())
+        (self.projectors.iter().filter(|p| !p.closing()).count(), self.render_size())
     }
 
     /// Le menu des écrans (clic droit sur « Projection ») : un écran coché projette.
@@ -1234,13 +1322,7 @@ impl App {
                     }
                 });
             }
-            let window = Projector::windowed();
-            let on = self.projectors.contains(&window);
-            if ui.add(egui::Button::selectable(on, "Dans une fenêtre")).clicked() {
-                self.toggle_projector(window);
-                ui.close();
-            }
-            if !self.projectors.is_empty() {
+            if self.projecting() {
                 ui.separator();
                 if ui.button("Fermer toutes les projections").clicked() {
                     self.toggle_projection();
@@ -1877,6 +1959,7 @@ impl App {
                 Key2::NextSlide => self.step(1),
                 Key2::PrevSlide => self.step(-1),
                 Key2::Hide => self.toggle_hidden(),
+                Key2::Black => self.toggle_black(),
                 Key2::Projection => self.toggle_projection(),
                 Key2::GlobalSearch => {
                     self.page = Page::Search;
@@ -1938,8 +2021,12 @@ impl App {
             self.step(-1);
         }
         // La projection couvre la régie (un seul écran) : Échap y revient, comme dans PowerPoint.
-        if self.projectors.iter().any(Projector::covers_regie) && pressed(Key::Escape) {
-            self.projectors.retain(|p| !p.covers_regie());
+        if self.projectors.iter().any(|p| p.covers_regie() && !p.closing()) && pressed(Key::Escape) {
+            let now = self.ctx.input(|i| i.time);
+            for p in self.projectors.iter_mut().filter(|p| p.covers_regie()) {
+                p.close(now);
+            }
+            self.drop_closed(now);
             self.status = "Projection fermée".into();
         }
         if pressed(Key::Home) {
@@ -2278,26 +2365,50 @@ impl App {
         if self.help {
             self.help_window(ui);
         }
-        let before = self.projectors.len();
+        let before = self.projecting();
+        self.prepare_welcome();
         let (ctx, stage, outputs) = (self.ctx.clone(), &self.live_stage, &self.outputs);
         let video = self.video.as_ref().and_then(|v| v.texture());
-        let (mut steps, mut hide) = (0, false);
-        self.projectors.retain_mut(|p| {
-            let keys = p.show(&ctx, stage, outputs, video, now);
+        let look = crate::projector::Look {
+            settings: &self.local_projection,
+            blackout: self.blackout,
+            welcome: self.welcome.as_ref().map(|(_, t)| t),
+        };
+        let (mut steps, mut hide, mut black, mut edge, mut goto) = (0, false, false, None, None);
+        for p in &mut self.projectors {
+            let keys = p.show(&ctx, stage, outputs, video, &look, now);
             steps += keys.step;
             hide |= keys.hide;
-            keys.keep
-        });
+            black |= keys.black;
+            edge = keys.edge.or(edge);
+            goto = keys.goto.or(goto);
+            if !keys.keep {
+                p.close(now);
+            }
+        }
+        self.drop_closed(now);
         // Les touches tapées dans la projection plein écran (comme dans PowerPoint).
         for _ in 0..steps.unsigned_abs().min(5) {
             self.step(steps.signum());
         }
+        if let Some(to_start) = edge {
+            self.edge(to_start);
+        }
+        if let Some(row) = goto {
+            self.jump(row);
+        }
         if hide {
             self.toggle_hidden();
         }
-        if self.projectors.len() < before {
-            self.status = "Projection fermée".into();
+        if black {
+            self.toggle_black();
         }
+        if before && !self.projecting() {
+            self.status = "Projection fermée".into();
+            // Une projection rouverte ne commence pas dans le noir.
+            self.blackout = crate::projector::Blackout::default();
+        }
+        self.sync_awake();
         if self.live_stage.animating(now) || self.preview_stage.animating(now) {
             ui.ctx().request_repaint();
         }
