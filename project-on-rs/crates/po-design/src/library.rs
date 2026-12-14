@@ -378,7 +378,8 @@ mod tests {
             assert!(list.iter().any(|d| d.category == category), "{category} vide");
         }
         let lower = list.iter().filter(|d| matches!(d.body, DesignBody::LowerThird(_))).count();
-        assert!(lower >= 12);
+        // Bible, cantiques et prédications seulement (plus d'orateur ni d'annonce).
+        assert!(lower >= 10);
         assert!(list.iter().any(|d| d.id == "bandeau-2x"));
         let mut ids: Vec<_> = list.iter().map(|d| d.id.clone()).collect();
         ids.sort();

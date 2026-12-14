@@ -300,7 +300,8 @@ impl LowerThirdStyle {
 }
 
 /// Les lower thirds intégrés : (identifiant, nom, catégorie, style). Le bandeau de la 2.x s'y ajoute
-/// dans la bibliothèque (il vient des réglages).
+/// dans la bibliothèque (il vient des réglages). Tous présentent le contenu au direct (référence
+/// biblique, cantique, prédication) : plus de lower third d'orateur ni d'annonce.
 pub fn builtin_lower_thirds() -> Vec<(&'static str, &'static str, &'static str, LowerThirdStyle)> {
     let mut list = Vec::new();
     // 1. Minimaliste : le texte seul, une ombre légère.
@@ -366,14 +367,6 @@ pub fn builtin_lower_thirds() -> Vec<(&'static str, &'static str, &'static str, 
     s.accent = Some(Accent { side: Side::Top, thickness: 4.0, color: GOLD });
     s.fill = Fill::Solid { color: Rgba::new(12, 16, 24, 225) };
     list.push(("lt-predication", "Prédication", "Prédication", s));
-    // 9. Nom de l'orateur : nom en gras, fonction en capitales.
-    let mut s = LowerThirdStyle::base(Purpose::Speaker);
-    s.title = Font::new("Inter", 700, 46.0, INK);
-    s.subtitle = Font::new("Inter", 600, 24.0, Rgba::rgb(0x5f, 0x71, 0x7c)).upper(2.5);
-    s.fill = Fill::Solid { color: Rgba::new(255, 255, 255, 240) };
-    s.accent = Some(Accent { side: Side::Left, thickness: 8.0, color: ORANGE });
-    s.radius = 2.0;
-    list.push(("lt-orateur", "Nom de l'orateur", "Prédication", s));
     // 10. Thème du sermon : la série en surtitre.
     let mut s = LowerThirdStyle::base(Purpose::Sermon);
     s.subtitle_first = true;
@@ -390,17 +383,6 @@ pub fn builtin_lower_thirds() -> Vec<(&'static str, &'static str, &'static str, 
     s.accent = Some(Accent { side: Side::Bottom, thickness: 4.0, color: Rgba::rgb(86, 214, 129) });
     s.motion = Motion::new(Entrance::Slide(Direction::Left), Entrance::Fade, 400);
     list.push(("lt-bible", "Référence biblique", "Bible", s));
-    // 12. Annonce : grande boîte claire au centre en bas, pour une information.
-    let mut s = LowerThirdStyle::base(Purpose::Generic);
-    s.anchor = Anchor::Bottom;
-    s.align = Align::Center;
-    s.width = 60.0;
-    s.title = Font::new("Poppins", 700, 44.0, INK);
-    s.subtitle = Font::new("Poppins", 500, 28.0, Rgba::rgb(0x25, 0x34, 0x3e));
-    s.fill = Fill::Solid { color: Rgba::new(242, 240, 233, 245) };
-    s.radius = 18.0;
-    s.motion = Motion::new(Entrance::Slide(Direction::Up), Entrance::Slide(Direction::Down), 500);
-    list.push(("lt-annonce", "Annonce", "Annonces", s));
     // 13. Sobre : texte gris clair, petite capitale, sans boîte, en haut à gauche.
     let mut s = LowerThirdStyle::base(Purpose::Generic);
     s.anchor = Anchor::TopLeft;
@@ -569,18 +551,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn there_are_at_least_twelve_lower_thirds_with_distinct_ids() {
+    fn the_lower_thirds_present_scripture_hymns_and_sermons_only() {
         let list = builtin_lower_thirds();
-        assert!(list.len() >= 12, "{} styles", list.len());
+        assert!(list.len() >= 10, "{} styles", list.len());
         let mut ids: Vec<_> = list.iter().map(|(id, ..)| *id).collect();
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), list.len());
-        // Chaque usage demandé a son style.
-        for purpose in [Purpose::Speaker, Purpose::Sermon, Purpose::Bible] {
+        // La Bible et les prédications ont leur style ; plus d'orateur ni d'annonce.
+        for purpose in [Purpose::Sermon, Purpose::Bible] {
             assert!(list.iter().any(|(.., s)| s.purpose == purpose));
         }
-        assert_eq!(Purpose::Speaker.fields(), ("Nom", "Fonction"));
+        assert!(list.iter().all(|(id, _, category, s)| s.purpose != Purpose::Speaker
+            && !["lt-orateur", "lt-annonce"].contains(id)
+            && *category != "Annonces"));
         // Un style passe en JSON et revient tel quel.
         for (.., style) in &list {
             let json = serde_json::to_string(style).unwrap();
