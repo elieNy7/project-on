@@ -102,3 +102,29 @@ fn a_hymn_is_created_with_its_chorus_then_modified_then_deleted() {
     assert!(app.database().unwrap().hymn(id).unwrap().is_none());
     assert!(app.hymns.selected_id().is_none());
 }
+
+#[test]
+fn a_typed_hymn_number_then_enter_prepares_that_hymn() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let path = dir.path().join("project_on.db");
+    {
+        let (mut db, _) = Database::open_and_initialize(&path, &InitOptions::default()).unwrap();
+        for (title, number) in [("Alléluia au Seigneur", "112"), ("Béni soit l'Éternel", "120"), ("Chantons", "12")]
+        {
+            db.import_hymn(title, &[format!("{title}\nPremière strophe")], Some(number), "fr").unwrap();
+        }
+    }
+    let mut h = harness(dir.path());
+    h.get_by_label("Cantiques").click();
+    h.run_ok();
+    type_into(&mut h, "Numéro ou titre…", "12");
+    h.key_press(egui::Key::Enter);
+    h.step();
+    h.run_ok();
+    let app = h.state_mut().app();
+    let preview = app.preview.as_ref().expect("le cantique 12 est préparé");
+    assert!(preview.program.title.starts_with("12"), "{}", preview.program.title);
+    assert!(preview.program.title.contains("Chantons"), "{}", preview.program.title);
+}
