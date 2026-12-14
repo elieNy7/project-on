@@ -27,7 +27,8 @@ use crate::screens::{PRESETS, Registry, ScreenInfo, ScreenKind};
 /// Tout ce qui, en plus du slide au direct, décide de ce que montrent les écrans.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Context {
-    /// Le design de la salle (écrans « salle »).
+    /// Le design des écrans Web « salle » : celui de la projection de la salle, ajusté par les
+    /// réglages de la projection Web ; sans fond, l'écran devient transparent.
     pub design: RoomDesign,
     /// Le design des sorties de diffusion (écran Web « diffusion », NDI, HDMI).
     pub broadcast: Look,
@@ -43,6 +44,12 @@ pub struct Context {
     pub lower_third: Option<Overlay>,
     /// Le sous-titre affiché (écrans « sous-titres ») ; `None` : sous-titres masqués.
     pub subtitle: Option<(SubtitleStyle, String)>,
+}
+
+/// Un écran de salle sans fond (réglé « transparent » dans la projection Web) : ni couleur, ni
+/// dégradé, ni image.
+pub fn room_transparent(design: &RoomDesign) -> bool {
+    design.background.color.alpha() == 0.0 && design.background.gradient.is_none() && design.background.image.is_none()
 }
 
 /// Le design des sorties de diffusion, choisi dans la page Designs : un bandeau, ou un design de
@@ -409,7 +416,16 @@ impl Hub {
             ScreenKind::Room => {
                 let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
                 let mut probe = |list: &DisplayList, zone: [f32; 4]| renderer.backdrop_luminance(list, zone);
-                layout_room(&mut fonts, &program.slide, &c.design, width, height, &mut probe)
+                let mut list = layout_room(&mut fonts, &program.slide, &c.design, width, height, &mut probe);
+                if room_transparent(&c.design) {
+                    // Le texte seul, sur la vidéo ; une image seule (une affiche) reste visible.
+                    let image_alone = program.slide.background.is_some() && list.items.is_empty();
+                    if !image_alone {
+                        list.backdrop.clear();
+                    }
+                    list.background = Rgba::TRANSPARENT;
+                }
+                list
             }
             ScreenKind::Broadcast => {
                 let mut list = match &c.broadcast {
@@ -511,8 +527,10 @@ impl Hub {
             // Le retour de scène change sans transition, et montre le texte même masqué.
             ScreenKind::Stage => (None, false),
         };
-        let text = serde_json::to_string(&ServerMessage::Frame { seq: program.seq, list, animation, hidden })
-            .unwrap_or_default();
+        let transparent = kind.transparent() || (kind == ScreenKind::Room && room_transparent(&c.design));
+        let text =
+            serde_json::to_string(&ServerMessage::Frame { seq: program.seq, list, animation, hidden, transparent })
+                .unwrap_or_default();
         (text, next)
     }
 

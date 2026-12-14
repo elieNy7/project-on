@@ -814,7 +814,6 @@ fn capture_designs(db_path: &Path, out_dir: &Path) -> Result<()> {
     until(&mut harness, |a| !a.rendering() && a.live_frame().is_some());
     let app = harness.state_mut().app();
     app.page = project_on::library::Page::Designs;
-    app.lower_third.auto = true;
     app.toggle_lower_third();
     app.designs.selected = Some("lt-moderne".into());
     for _ in 0..40 {
@@ -974,7 +973,6 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     {
         let app = harness.state_mut().app();
         app.page = Page::Designs;
-        app.lower_third.auto = true;
         app.toggle_lower_third();
         app.designs.selected = Some("lt-moderne".into());
     }

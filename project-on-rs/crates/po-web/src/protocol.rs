@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// La version du protocole, annoncée dans `hello`. Un écran ouvert avec un client d'une autre
 /// version se recharge de lui-même (après une mise à jour de Project-On).
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Ce que le serveur envoie.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +18,8 @@ pub enum ServerMessage {
     /// Ce que l'écran doit afficher. `seq` augmente à chaque slide mis au direct : un `seq` nouveau
     /// s'anime avec `animation`, un `seq` inchangé (l'heure, le texte masqué, une autre taille)
     /// remplace l'image sans transition. `hidden` : le texte est masqué, le fond reste.
+    /// `transparent` : la page se pose sur une vidéo (diffusion, sous-titres, ou un écran de salle
+    /// réglé sans fond) ; il suit les réglages sans recharger la page.
     Frame {
         seq: u64,
         list: DisplayList,
@@ -25,6 +27,8 @@ pub enum ServerMessage {
         animation: Option<Animation>,
         #[serde(default)]
         hidden: bool,
+        #[serde(default)]
+        transparent: bool,
     },
     /// Toutes les 5 s : un écran qui ne répond plus est compté comme déconnecté.
     Ping,

@@ -136,6 +136,8 @@ pub struct App {
     /// Réglages → Habillage : la police, la taille, l'alignement et les couleurs des sous-titres,
     /// de la diffusion et du lower third, par-dessus les designs choisis.
     pub tunings: po_design::tuning::Tunings,
+    /// Les réglages de la projection Web (par-dessus le design de la salle).
+    pub web_projection: po_design::web::WebProjection,
     pub designs: DesignsView,
     /// Un design de salle essayé dans l'Aperçu (bibliothèque de designs).
     pub preview_design: Option<RoomDesign>,
@@ -289,6 +291,7 @@ impl App {
             subtitles,
             subtitles_backwards: false,
             tunings: po_design::tuning::Tunings::default(),
+            web_projection: po_design::web::WebProjection::default(),
             designs,
             preview_design: None,
             ndi: false,
@@ -404,6 +407,8 @@ impl App {
         self.obs.configure(crate::obs::ObsSettings::from_settings(&loaded));
         self.designs.refresh_builtin(&self.design, &band_of(&loaded));
         self.tunings = po_design::tuning::Tunings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
+        self.web_projection =
+            po_design::web::WebProjection::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         self.designs.tuned =
             [self.tunings.subtitles.enabled, self.tunings.broadcast.enabled, self.tunings.lower_third.enabled];
         // Les sous-titres sont recalculés avec leurs nouveaux réglages (capitales comprises).
@@ -2330,13 +2335,11 @@ impl App {
         let subtitle = self.subtitles.current().map(|t| (self.subtitle_style(), t.to_string()));
         let next = self.live.as_ref().and_then(|l| l.program.slide_at(l.program.current() + 1));
         // Le design choisi pour les sorties, avec les réglages de la diffusion (Réglages → Habillage),
-        // habille la diffusion (Web, NDI, HDMI) ; un design de slide habille aussi les écrans Web de
-        // salle. La projection locale garde le sien.
+        // habille la diffusion (Web, NDI, HDMI). Les écrans Web de salle reprennent toujours la
+        // projection de la salle, ajustée par les réglages de la projection Web : un seul réglage à
+        // la source.
         let broadcast = crate::designs::tuned_look(&self.tunings.broadcast, &self.output.look);
-        let room = match &broadcast {
-            po_web::Look::Slide(design) => design.clone(),
-            po_web::Look::Band(_) => self.design.clone(),
-        };
+        let room = self.web_projection.apply(&self.design);
         let context = po_web::Context {
             design: room,
             broadcast,

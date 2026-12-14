@@ -4,7 +4,7 @@
 
 use po_design::{Align, Band, BandLayout, BandPosition, ReferenceLook, Rgba};
 
-use crate::display::{Anchor, DisplayList, Item, TextLine, TextShadow};
+use crate::display::{Anchor, DisplayList, Item, TextLine, TextOutline, TextShadow};
 use crate::fit::{FontSpec, wrap_lines};
 use crate::fonts::Fonts;
 use crate::room::Slide;
@@ -25,6 +25,7 @@ fn push_lines(
     anchor: Anchor,
     top: f32,
     shadow: Option<TextShadow>,
+    outline: Option<TextOutline>,
 ) -> f32 {
     let m = fonts.qt_metrics(family, weight, size);
     let step = m.line_spacing as f32 * line_height;
@@ -43,7 +44,7 @@ fn push_lines(
             letter_spacing,
             advance_scale: 1.0,
             shadow,
-            outline: None,
+            outline,
         }));
     }
     if lines.is_empty() { 0.0 } else { m.height as f32 + step * (lines.len() as f32 - 1.0) }
@@ -67,6 +68,34 @@ fn fit_lines(
         }
         s -= 1.0;
     }
+}
+
+/// Les mêmes lignes, de longueurs égales : la plus petite largeur qui garde leur nombre. Évite un
+/// mot seul sur la dernière ligne d'un sous-titre. Un texte aux retours à la ligne voulus (un
+/// cantique) garde les siens.
+fn balance_lines(
+    fonts: &mut Fonts,
+    text: &str,
+    spec: FontSpec<'_>,
+    size: f32,
+    width: f32,
+    lines: Vec<String>,
+) -> Vec<String> {
+    if lines.len() < 2 || text.contains('\n') {
+        return lines;
+    }
+    let count = lines.len();
+    let (mut low, mut high) = (width * 0.5, width);
+    for _ in 0..12 {
+        let middle = (low + high) / 2.0;
+        if wrap_lines(fonts, text, spec, size, middle).len() <= count {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let balanced = wrap_lines(fonts, text, spec, size, high);
+    if balanced.len() == count { balanced } else { lines }
 }
 
 /// Le bandeau d'un slide, sur fond transparent, pour un écran `width` × `height`.
@@ -95,9 +124,23 @@ pub fn layout_band(fonts: &mut Fonts, slide: &Slide, band: &Band, width: f32, he
     let band_w = (width * width_pct / 100.0).min(width - 2.0 * safe_x).max(200.0 * k);
     let (pad_x, pad_y) = (band.padding.0 * k, band.padding.1 * k);
     let inner = band_w - 2.0 * pad_x;
-    let shadow = band.shadow.map(|(color, blur)| TextShadow { color, blur: blur * k, dx: 0.0, dy: (k * 2.0).round() });
+    // Sans bande (ou presque transparente), le texte passe sur l'image de la caméra : une ombre et
+    // un fin contour, de la couleur opposée au texte, le gardent lisible sur un fond clair.
+    let see_through = band.background.is_none_or(|color| color.alpha() < 0.35);
+    let dark_text = band.text_color.luminance() < 0.4;
+    let halo = if dark_text { Rgba::new(255, 255, 255, 170) } else { Rgba::new(0, 0, 0, 170) };
+    let shadow = band
+        .shadow
+        .map(|(color, blur)| TextShadow { color, blur: blur * k, dx: 0.0, dy: (k * 2.0).round() })
+        .or_else(|| see_through.then(|| TextShadow { color: halo, blur: 12.0 * k, dx: 0.0, dy: (k * 2.0).round() }));
+    let outline = see_through.then(|| TextOutline { color: halo, width: (1.5 * k).max(1.0) });
     let spec = FontSpec { family: &family, weight: band.weight, letter_spacing: band.letter_spacing * k };
     let (size, lines) = fit_lines(fonts, &text, spec, inner, band.size * k * scale, band.min_size * k, max_lines);
+    let lines = if band.layout == BandLayout::SidePanel {
+        lines
+    } else {
+        balance_lines(fonts, &text, spec, size, inner, lines)
+    };
 
     // La référence au-dessus, puis le filet, puis le texte.
     let ref_size = (band.ref_size * k).round();
@@ -137,7 +180,9 @@ pub fn layout_band(fonts: &mut Fonts, slide: &Slide, band: &Band, width: f32, he
         BandLayout::SidePanel => (width - safe_x - band_w, safe_y),
         BandLayout::FocusCard => ((width - band_w) / 2.0, (height - band_h) / 2.0),
     };
-    let (band_x, band_y) = (band_x + band.offset.0 * k, band_y + band.offset.1 * k);
+    // Le décalage réglé ne sort jamais la bande de l'écran.
+    let band_x = (band_x + band.offset.0 * k).clamp(0.0, (width - band_w).max(0.0));
+    let band_y = (band_y + band.offset.1 * k).clamp(0.0, (height - band_h).max(0.0));
     list.stage = [band_x, band_y, band_w, band_h];
     if let Some(color) = band.background {
         list.items.push(Item::Rect { x: band_x, y: band_y, w: band_w, h: band_h, radius: band.radius * k, color });
@@ -163,6 +208,7 @@ pub fn layout_band(fonts: &mut Fonts, slide: &Slide, band: &Band, width: f32, he
             anchor,
             y,
             shadow,
+            outline,
         );
         y += ref_h + accent_gap;
         if let Some(color) = band.accent {
@@ -190,6 +236,7 @@ pub fn layout_band(fonts: &mut Fonts, slide: &Slide, band: &Band, width: f32, he
         anchor,
         y,
         shadow,
+        outline,
     );
     list
 }
@@ -283,7 +330,22 @@ pub fn layout_stage(
     let current_h = height * 0.58;
     let spec = FontSpec { family: &family, weight: 600, letter_spacing: 0.0 };
     let (size, lines) = fit_block(fonts, &current.text, spec, inner, current_h, 96.0 * k, 26.0 * k);
-    push_lines(&mut list, fonts, &lines, &family, 600, size, 1.12, 0.0, Rgba::WHITE, margin, Anchor::Start, top, None);
+    push_lines(
+        &mut list,
+        fonts,
+        &lines,
+        &family,
+        600,
+        size,
+        1.12,
+        0.0,
+        Rgba::WHITE,
+        margin,
+        Anchor::Start,
+        top,
+        None,
+        None,
+    );
     // Le suivant, en dessous d'un trait.
     let rule_y = top + current_h + 16.0 * k;
     list.items.push(Item::Rect {
@@ -311,6 +373,7 @@ pub fn layout_stage(
         Anchor::Start,
         next_top,
         None,
+        None,
     );
     if let Some(next) = next {
         let body_top = next_top + label_m.height as f32 + 10.0 * k;
@@ -335,6 +398,7 @@ pub fn layout_stage(
             margin,
             Anchor::Start,
             body_top,
+            None,
             None,
         );
     }
@@ -423,6 +487,32 @@ mod tests {
                 assert!(l.baseline > list.stage[1] && l.baseline < list.stage[1] + list.stage[3]);
             }
         }
+    }
+
+    #[test]
+    fn the_lines_are_balanced_readable_without_a_band_and_never_off_screen() {
+        let mut fonts = fonts();
+        let slide = Slide::new(
+            "Car Dieu a tant aimé le monde qu'il a donné son Fils unique, afin que quiconque croit en lui ne périsse point.",
+            "Jean 3:16",
+            SlideSource::Bible,
+        );
+        let list = layout_band(&mut fonts, &slide, &Band::default(), 1920.0, 1080.0);
+        let widths: Vec<f32> = list.text_lines().skip(1).map(|t| t.width).collect();
+        assert!(widths.len() >= 2, "plusieurs lignes : {widths:?}");
+        let (short, long) =
+            (widths.iter().copied().fold(f32::MAX, f32::min), widths.iter().copied().fold(0.0, f32::max));
+        assert!(short > long * 0.5, "lignes équilibrées, pas de mot seul : {widths:?}");
+        assert!(list.text_lines().all(|t| t.outline.is_none()), "une bande opaque : pas de contour");
+
+        let bare = Band { background: None, shadow: None, ..Band::default() };
+        let list = layout_band(&mut fonts, &slide, &bare, 1920.0, 1080.0);
+        assert!(list.text_lines().all(|t| t.outline.is_some() && t.shadow.is_some()), "lisible sans bande");
+
+        let pushed = Band { offset: (5000.0, 5000.0), ..Band::default() };
+        let list = layout_band(&mut fonts, &slide, &pushed, 1920.0, 1080.0);
+        let [x, y, w, h] = list.stage;
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 1920.0 && y + h <= 1080.0, "dans l'écran : {:?}", list.stage);
     }
 
     #[test]

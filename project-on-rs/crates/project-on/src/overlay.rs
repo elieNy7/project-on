@@ -1,5 +1,5 @@
-//! L'habillage du direct : le **lower third** (touche L), affiché à la main ou automatiquement avec
-//! le contenu du direct, et les **sous-titres** (touche S), un long paragraphe découpé en morceaux
+//! L'habillage du direct : le **lower third** (touche L), qui présente le contenu du direct
+//! (référence biblique, cantique, prédication), et les **sous-titres** (touche S), un long paragraphe découpé en morceaux
 //! que l'on fait avancer avec ← et →. Ils partent vers la diffusion (Web, NDI) et la sortie HDMI ;
 //! la salle garde le slide entier.
 
@@ -15,10 +15,6 @@ pub struct LowerThird {
     pub id: String,
     pub name: String,
     pub style: LowerThirdStyle,
-    /// Le texte saisi (mode manuel).
-    pub text: LowerThirdText,
-    /// Le texte suit le direct (référence biblique, sermon, cantique).
-    pub auto: bool,
     /// Affiché (ou en train d'entrer), sinon masqué (ou en train de sortir).
     pub shown: bool,
     /// Depuis quand il entre ou sort.
@@ -29,16 +25,7 @@ pub struct LowerThird {
 
 impl LowerThird {
     pub fn new(id: &str, name: &str, style: LowerThirdStyle) -> Self {
-        LowerThird {
-            id: id.into(),
-            name: name.into(),
-            style,
-            text: LowerThirdText::default(),
-            auto: false,
-            shown: false,
-            since: Instant::now(),
-            toggled: false,
-        }
+        LowerThird { id: id.into(), name: name.into(), style, shown: false, since: Instant::now(), toggled: false }
     }
 
     /// Affiche ou masque (touche L).
@@ -54,11 +41,8 @@ impl LowerThird {
         }
     }
 
-    /// Le texte à montrer : celui saisi, ou celui du direct.
+    /// Le texte à montrer : celui du direct (rien pour un texte saisi ou un écran de l'église).
     pub fn current_text(&self, live: Option<(&Slide, &str)>) -> LowerThirdText {
-        if !self.auto {
-            return self.text.clone();
-        }
         live.map(|(slide, title)| auto_text(slide, title, self.style.purpose)).unwrap_or_default()
     }
 
@@ -94,7 +78,8 @@ pub fn auto_text(slide: &Slide, program_title: &str, purpose: Purpose) -> LowerT
             Some((number, title)) => LowerThirdText::new(title.trim(), format!("Cantique {}", number.trim())),
             None => LowerThirdText::new(reference, "Cantique"),
         },
-        SlideSource::Custom => LowerThirdText::new(reference, ""),
+        // Un texte saisi, une image ou un écran de l'église : pas de lower third.
+        SlideSource::Custom => LowerThirdText::default(),
     }
 }
 
@@ -181,8 +166,10 @@ mod tests {
         lt.toggle();
         assert!(lt.visible(Instant::now()), "il sort en douceur");
         assert!(!lt.visible(Instant::now() + std::time::Duration::from_secs(5)));
-        lt.text = LowerThirdText::new("Frère Paul", "Ancien");
-        assert_eq!(lt.current_text(None), LowerThirdText::new("Frère Paul", "Ancien"));
+        // Sans direct, ou sur un texte saisi : rien à présenter.
+        assert_eq!(lt.current_text(None), LowerThirdText::default());
+        let typed = Slide::new("Bienvenue à tous", "Annonce", SlideSource::Custom);
+        assert_eq!(lt.current_text(Some((&typed, ""))), LowerThirdText::default());
     }
 
     #[test]
