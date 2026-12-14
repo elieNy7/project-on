@@ -166,6 +166,21 @@ fn an_abbreviated_range_prepares_its_verses_only_and_a_missing_verse_is_said() {
 }
 
 #[test]
+fn a_sermon_is_found_by_its_date_code() {
+    let mut h = harness(config(Some(fixture()), None));
+    h.get_by_label_contains("Rechercher un sermon").click();
+    h.run_ok();
+    h.get_by_label_contains("Rechercher un sermon").type_text("53-0912");
+    h.run_ok();
+    press(&mut h, Key::Enter);
+    h.run_ok();
+    let app = h.state_mut().app();
+    assert_eq!(app.sermons.sermon_count(), 1);
+    let sermon = app.sermons.selected().expect("Entrée ouvre le sermon trouvé");
+    assert_eq!(sermon.title, "La Foi");
+}
+
+#[test]
 fn b_hides_the_text_but_not_while_typing() {
     let mut h = harness(config(Some(fixture()), None));
     press(&mut h, Key::B);
