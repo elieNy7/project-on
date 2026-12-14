@@ -110,6 +110,7 @@ fn set_3(settings: &mut Settings, key: &str, value: Value) {
 pub enum Tab {
     #[default]
     Projection,
+    Web,
     Slides,
     Dressing,
     Church,
@@ -121,8 +122,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 9] = [
+    pub const ALL: [Tab; 10] = [
         Tab::Projection,
+        Tab::Web,
         Tab::Slides,
         Tab::Dressing,
         Tab::Church,
@@ -136,6 +138,7 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Tab::Projection => "Projection",
+            Tab::Web => "Projection Web",
             Tab::Slides => "Slides",
             Tab::Dressing => "Habillage",
             Tab::Church => "Église",
@@ -150,6 +153,7 @@ impl Tab {
     fn hint(self) -> &'static str {
         match self {
             Tab::Projection => "Le texte, le fond, les transitions et l'écran de la salle",
+            Tab::Web => "L'écran Web de salle : il reprend la projection, avec ces ajustements",
             Tab::Slides => "Le découpage des longs textes et des strophes",
             Tab::Dressing => {
                 "La police, la taille, l'alignement et les couleurs des sous-titres, de la diffusion et du lower third"
@@ -166,6 +170,7 @@ impl Tab {
     fn icon(self) -> Icon {
         match self {
             Tab::Projection => Icon::Monitor,
+            Tab::Web => Icon::Globe,
             Tab::Slides => Icon::Presentation,
             Tab::Dressing => Icon::SwatchBook,
             Tab::Church => Icon::Image,
@@ -776,6 +781,7 @@ impl SettingsView {
                                 church_profile(ui, draft, &families, &mut self.gallery, &mut actions);
                             }
                             Tab::Outputs => outputs_tab(ui, draft, &screens),
+                            Tab::Web => web_tab(ui, draft),
                             Tab::Obs => group(
                                 ui,
                                 "Pilotage d'OBS",
@@ -1362,6 +1368,136 @@ fn slides_tab(ui: &mut Ui, draft: &mut Settings) {
 }
 
 /// Sorties HDMI : la couleur de clé, la taille et la position du texte, le démarrage.
+/// Projection Web : l'écran Web de salle reprend toujours la projection de la salle (un seul réglage
+/// à la source) ; ces réglages l'ajustent pour les téléviseurs, la salle annexe ou OBS.
+fn web_tab(ui: &mut Ui, draft: &mut Settings) {
+    use po_design::web::{Inherit, WebBackground, WebProjection};
+    use po_design::{Align, VerticalPosition};
+
+    let before = WebProjection::from_section(draft.other.get(SECTION_3));
+    let mut web = before.clone();
+    // Un choix « comme la salle » ou une valeur propre au Web.
+    fn inherit<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut Inherit<T>, options: &[(T, &str)]) {
+        let label = match value {
+            Inherit::Room => "Comme la salle",
+            Inherit::Set(v) => options.iter().find(|(o, _)| o == v).map_or("Comme la salle", |(_, l)| *l),
+        };
+        egui::ComboBox::from_id_salt(id).selected_text(label).width(200.0).show_ui(ui, |ui| {
+            if ui.selectable_label(*value == Inherit::Room, "Comme la salle").clicked() {
+                *value = Inherit::Room;
+            }
+            for (option, name) in options {
+                if ui.selectable_label(*value == Inherit::Set(*option), *name).clicked() {
+                    *value = Inherit::Set(*option);
+                }
+            }
+        });
+    }
+    group(
+        ui,
+        "Projection Web",
+        "L'écran Web « Salle » (bouton Web de la régie) montre la projection de la salle : même design, mêmes \
+         changements. Ces réglages ne touchent que le Web ; « Comme la salle » garde le réglage de la projection.",
+        |ui| {
+            row(ui, "Taille du texte", |ui| {
+                ui.add(egui::Slider::new(&mut web.text_scale, 50.0..=200.0).step_by(5.0).suffix(" %"));
+            });
+            row(ui, "Marge en plus", |ui| {
+                ui.add(egui::Slider::new(&mut web.extra_margin, 0.0..=200.0).step_by(5.0).suffix(" px (en 1080p)"));
+            });
+            row(ui, "Position du texte", |ui| {
+                inherit(
+                    ui,
+                    "web-position",
+                    &mut web.position,
+                    &[
+                        (VerticalPosition::Top, "En haut"),
+                        (VerticalPosition::Center, "Au centre"),
+                        (VerticalPosition::Bottom, "En bas"),
+                    ],
+                );
+            });
+            row(ui, "Alignement", |ui| {
+                inherit(
+                    ui,
+                    "web-align",
+                    &mut web.align,
+                    &[(Align::Left, "À gauche"), (Align::Center, "Centré"), (Align::Right, "À droite")],
+                );
+            });
+            row(ui, "Référence", |ui| {
+                inherit(ui, "web-reference", &mut web.show_reference, &[(true, "Affichée"), (false, "Masquée")]);
+            });
+            row(ui, "Majuscules", |ui| {
+                inherit(ui, "web-majuscules", &mut web.uppercase, &[(true, "Oui"), (false, "Non")]);
+            });
+            row(ui, "Ombre du texte", |ui| {
+                inherit(ui, "web-ombre", &mut web.shadow, &[(true, "Oui"), (false, "Non")]);
+            });
+            row(ui, "Fond", |ui| {
+                let label = match web.background {
+                    WebBackground::Room => "Comme la salle",
+                    WebBackground::Color(_) => "Couleur unie",
+                    WebBackground::Transparent => "Transparent (sur une vidéo)",
+                };
+                egui::ComboBox::from_id_salt("web-fond").selected_text(label).width(200.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(web.background == WebBackground::Room, "Comme la salle").clicked() {
+                        web.background = WebBackground::Room;
+                    }
+                    if ui.selectable_label(matches!(web.background, WebBackground::Color(_)), "Couleur unie").clicked()
+                        && !matches!(web.background, WebBackground::Color(_))
+                    {
+                        web.background = WebBackground::Color(Rgba::rgb(8, 12, 20));
+                    }
+                    if ui
+                        .selectable_label(web.background == WebBackground::Transparent, "Transparent (sur une vidéo)")
+                        .clicked()
+                    {
+                        web.background = WebBackground::Transparent;
+                    }
+                });
+                if let WebBackground::Color(mut color) = web.background
+                    && rgba_edit(ui, &mut color)
+                {
+                    web.background = WebBackground::Color(color);
+                }
+            });
+            if web.background == WebBackground::Room {
+                row(ui, "Assombrir l'image de fond", |ui| {
+                    let mut percent = (web.dimmer * 100.0).round();
+                    if ui.add(egui::Slider::new(&mut percent, 0.0..=85.0).step_by(5.0).suffix(" %")).changed() {
+                        web.dimmer = percent / 100.0;
+                    }
+                });
+            }
+            row(ui, "Transitions", |ui| {
+                ui.checkbox(
+                    &mut web.transitions,
+                    "Celles de la salle (décochées : changement immédiat, pour un écran lent)",
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if widgets::button(ui, None, "Comme la salle partout", widgets::Tone::Secondary)
+                    .on_hover_text("Remet tous les réglages Web sur ceux de la projection de la salle")
+                    .clicked()
+                {
+                    web = WebProjection::default();
+                }
+                let note = if web.is_room() {
+                    "L'écran Web montre exactement la projection de la salle."
+                } else {
+                    "L'écran Web reprend la projection de la salle, avec ces ajustements."
+                };
+                ui.label(RichText::new(note).font(regular(11.5)).color(FAINT));
+            });
+        },
+    );
+    if web != before {
+        set_3(draft, po_design::web::KEY, web.to_value());
+    }
+}
+
 fn outputs_tab(ui: &mut Ui, draft: &mut Settings, screens: &[String]) {
     group(
         ui,

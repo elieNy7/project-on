@@ -34,7 +34,7 @@ struct Frame {
 
 async fn next_frame(stream: &mut Socket) -> Frame {
     loop {
-        if let ServerMessage::Frame { seq, list, animation, hidden } = next_message(stream).await {
+        if let ServerMessage::Frame { seq, list, animation, hidden, .. } = next_message(stream).await {
             return Frame { seq, list, animation, hidden };
         }
     }

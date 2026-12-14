@@ -412,7 +412,14 @@
     ws.onmessage = (event) => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
-      if (message.type === 'frame') show(message);
+      if (message.type === 'frame') {
+        // Un écran de salle peut passer en fond transparent sans recharger la page.
+        if (typeof message.transparent === 'boolean' && message.transparent !== transparent) {
+          transparent = message.transparent;
+          document.body.classList.toggle('transparent', transparent);
+        }
+        show(message);
+      }
       else if (message.type === 'ping') send({ type: 'pong' });
       else if (message.type === 'hello') hello(message);
     };

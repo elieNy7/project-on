@@ -108,7 +108,6 @@ fn l_shows_the_lower_third_and_s_shows_the_whole_slide_as_subtitle() {
     until(&mut h, |a| a.live_frame().is_some() && !a.rendering());
 
     // L : le lower third s'affiche, le hub le reçoit ; en mode automatique, il prend le titre du sermon.
-    h.state_mut().app().lower_third.auto = true;
     h.key_press(Key::L);
     h.run_ok();
     until(&mut h, |a| a.hub.program().context.lower_third.is_some());
@@ -160,9 +159,9 @@ fn the_chosen_design_dresses_web_ndi_and_hdmi_but_not_the_projection() {
     assert_eq!(app.output.name, "Nuit profonde");
     let po_web::Look::Slide(chosen) = app.output.look.clone() else { panic!("un design de slide") };
     assert_eq!(app.design, projection, "la projection garde son design");
-    // Les sorties le reçoivent : diffusion (Web, NDI, HDMI) et écrans Web de salle.
+    // La diffusion le reçoit (Web, NDI, HDMI) ; l'écran Web de salle garde la projection.
     until(&mut h, |a| a.hub.program().context.broadcast == po_web::Look::Slide(chosen.clone()));
-    assert_eq!(h.state_mut().app().hub.program().context.design, chosen);
+    assert_eq!(h.state_mut().app().hub.program().context.design, projection, "la salle Web suit la projection");
     h.get_by_label("« Nuit profonde »");
     h.get_by_label("✔ Utilisé pour Web, NDI, HDMI");
 
@@ -184,7 +183,7 @@ fn the_chosen_design_dresses_web_ndi_and_hdmi_but_not_the_projection() {
     until(&mut h, |a| matches!(a.hub.program().context.broadcast, po_web::Look::Band(_)));
     let app = h.state_mut().app();
     assert_eq!(app.output.id, band.id);
-    assert_eq!(app.hub.program().context.design, projection, "la salle Web revient au design de la projection");
+    assert_eq!(app.hub.program().context.design, projection, "la salle Web suit toujours la projection");
 }
 
 #[test]
@@ -215,7 +214,6 @@ fn the_dressing_settings_restyle_the_subtitles_the_broadcast_and_the_lower_third
     h.run_ok();
     h.state_mut().app().take();
     until(&mut h, |a| a.live_frame().is_some() && !a.rendering());
-    h.state_mut().app().lower_third.auto = true;
     h.key_press(Key::L);
     h.run_ok();
     until(&mut h, |a| a.hub.program().context.lower_third.is_some() && a.hub.program().context.subtitle.is_some());
@@ -299,4 +297,45 @@ fn the_dressing_settings_restyle_the_subtitles_the_broadcast_and_the_lower_third
     h.run_ok();
     until(&mut h, |a| a.hub.program().context.subtitle.as_ref().is_some_and(|(s, _)| s.font == designed.font));
     assert!(h.state_mut().app().tunings.lower_third.enabled, "les autres restent personnalisés");
+}
+
+#[test]
+fn the_web_room_screen_follows_the_projection_with_its_own_settings() {
+    use po_design::web::{Inherit, WebBackground, WebProjection};
+    let mut h = harness();
+    let projection = h.state_mut().app().design.clone();
+    until(&mut h, |a| a.hub.program().context.design == projection);
+
+    // Réglages → Projection Web : plus grand, sans référence, sur fond transparent.
+    h.get_by_label("Réglages").click();
+    h.run_ok();
+    h.get_by_label("Réglages · Projection Web").click();
+    h.run_ok();
+    h.get_by_label("Comme la salle partout");
+    let web = WebProjection {
+        text_scale: 150.0,
+        show_reference: Inherit::Set(false),
+        background: WebBackground::Transparent,
+        ..WebProjection::default()
+    };
+    {
+        let app = h.state_mut().app();
+        let draft = app.settings_view.draft.as_mut().unwrap();
+        let section = draft.other.entry("refonte_3".to_string()).or_insert_with(|| serde_json::json!({}));
+        section.as_object_mut().unwrap().insert(po_design::web::KEY.into(), web.to_value());
+    }
+    h.run_ok();
+    h.get_by_label("Enregistrer").click();
+    h.run_ok();
+    until(&mut h, |a| po_web::room_transparent(&a.hub.program().context.design));
+    let design = h.state_mut().app().hub.program().context.design.clone();
+    assert_eq!(design.text.size, (projection.text.size * 1.5).round());
+    assert!(!design.reference.show);
+    assert_eq!(design.text.family, projection.text.family, "le reste vient de la projection");
+    // L'écran Web de salle n'a plus de fond : il se pose sur une vidéo.
+    let program = h.state_mut().app().hub.program();
+    let list = h.state_mut().app().hub.layout(&program, po_web::ScreenKind::Room, 1920.0, 1080.0);
+    assert_eq!(list.background, po_design::Rgba::TRANSPARENT);
+    // La projection de la salle, elle, ne change pas.
+    assert_eq!(h.state_mut().app().design, projection);
 }

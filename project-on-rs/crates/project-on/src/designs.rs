@@ -7,9 +7,9 @@
 //!
 //! **Un seul design pour les sorties** : le design choisi par « Utiliser pour Web, NDI, HDMI » (un
 //! bandeau, ou un design de slide dont le texte est posé sur un fond transparent) habille l'écran
-//! Web « Diffusion », la source NDI et les sorties HDMI ; les écrans Web « Salle » le prennent
-//! aussi quand c'est un design de slide. La projection de la salle garde son propre design. Ce
-//! choix, le lower third et les sous-titres sont gardés d'un lancement à l'autre.
+//! Web « Diffusion », la source NDI et les sorties HDMI. Les écrans Web « Salle » reprennent
+//! toujours la projection de la salle (Réglages → Projection Web). Ce choix, le lower third et les
+//! sous-titres sont gardés d'un lancement à l'autre.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -177,7 +177,7 @@ fn sample_text(purpose: Purpose) -> LowerThirdText {
         Purpose::Speaker => LowerThirdText::new("Frère Jean Mukendi", "Pasteur"),
         Purpose::Sermon => LowerThirdText::new("La Foi est une ferme assurance", "47-0412 · Oakland"),
         Purpose::Bible => LowerThirdText::new("Jean 3:16", "Louis Segond 1910"),
-        Purpose::Generic => LowerThirdText::new("Bienvenue", "Culte du dimanche"),
+        Purpose::Generic => LowerThirdText::new("À toi la gloire", "Cantique 12"),
     }
 }
 
@@ -677,7 +677,7 @@ fn output_button(ui: &mut Ui, design: &Design, output: &Output, actions: &mut Ve
     }
     let about = match design.body {
         DesignBody::Room(_) => {
-            "Le texte de ce design, sur fond transparent, sur l'écran Web Diffusion, la source NDI et les sorties HDMI ; les écrans Web Salle le prennent en entier. La projection de la salle ne change pas."
+            "Le texte de ce design, sur fond transparent, sur l'écran Web Diffusion, la source NDI et les sorties HDMI. La projection de la salle et l'écran Web Salle ne changent pas."
         }
         _ => {
             "Ce bandeau sur l'écran Web Diffusion, la source NDI et les sorties HDMI. La projection de la salle ne change pas."
@@ -728,18 +728,9 @@ fn live_card(
                 actions.push(DesignAction::ToggleLowerThird);
             }
             ui.label(RichText::new(&lower_third.name).font(medium(12.0)).color(MUTED));
-            ui.checkbox(&mut lower_third.auto, "Suivre le direct");
+            ui.label(RichText::new("suit le direct : Bible, cantique, prédication").font(regular(11.5)).color(FAINT));
             tuned_note(ui, tuned_lower_third);
         });
-        if !lower_third.auto {
-            let (first, second) = lower_third.style.purpose.fields();
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut lower_third.text.title).hint_text(first).desired_width(240.0));
-                ui.add(
-                    egui::TextEdit::singleline(&mut lower_third.text.subtitle).hint_text(second).desired_width(240.0),
-                );
-            });
-        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let label = if subtitles.shown { "Masquer les sous-titres  S" } else { "Afficher les sous-titres  S" };
