@@ -2863,7 +2863,11 @@ impl App {
                             .font(regular(10.5))
                             .color(FAINT),
                     )
-                    .on_hover_text("La bêta travaille sur une copie : la 2.8 et ses données ne sont jamais modifiées.");
+                    .on_hover_text(if cfg!(feature = "bascule") {
+                        "Le dossier des données de Project-On : base, playlists et réglages."
+                    } else {
+                        "La bêta travaille sur une copie : la 2.8 et ses données ne sont jamais modifiées."
+                    });
                 }
             });
         });
@@ -2897,10 +2901,6 @@ impl App {
                         ui.end_row();
                     }
                 });
-                widgets::section(ui, "Dans une phase suivante");
-                for (label, phase) in shortcuts::LATER {
-                    ui.label(RichText::new(format!("{label} — {phase}")).font(regular(11.5)).color(FAINT));
-                }
             });
         self.help = open;
     }
