@@ -64,9 +64,9 @@ fn the_slideshow_takes_the_live_advances_and_gives_it_back() {
     // Un verset au direct.
     h.get_by_label("Bible").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").click();
+    h.get_by_label_contains("référence").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").type_text("Jean 3:16");
+    h.get_by_label_contains("référence").type_text("Jean 3:16");
     h.run_ok();
     h.key_press(Key::Enter);
     h.run_ok();

@@ -153,11 +153,15 @@ impl HymnsView {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left);
-                self.list_column(ui, db, search);
+                if let Some(a) = self.list_column(ui, db, search, repeat_chorus) {
+                    action = Some(a);
+                }
             });
             ui.add_space(10.0);
             ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                action = self.stanza_column(ui, marks, repeat_chorus);
+                if let Some(a) = self.stanza_column(ui, marks, repeat_chorus) {
+                    action = Some(a);
+                }
             });
         });
         if std::mem::take(&mut self.edit_selected) {
@@ -167,9 +171,25 @@ impl HymnsView {
         action
     }
 
-    fn list_column(&mut self, ui: &mut Ui, db: &Database, search: Option<&SearchThread>) {
+    /// La liste des cantiques. Entrée dans le champ des titres (« 245 », « grâce ») ouvre le
+    /// premier cantique trouvé et le prépare dans l'Aperçu, comme une référence dans la Bible.
+    fn list_column(
+        &mut self,
+        ui: &mut Ui,
+        db: &Database,
+        search: Option<&SearchThread>,
+        repeat_chorus: bool,
+    ) -> Option<Action> {
         let hint = if self.in_lyrics { "Mots des paroles…" } else { "Numéro ou titre…" };
         let r = widgets::search_field(ui, &mut self.query, hint, ui.available_width());
+        let mut action = None;
+        if !self.in_lyrics
+            && r.lost_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some(p) = self.open_first(db, repeat_chorus)
+        {
+            action = Some(Action::Cue(p));
+        }
         ui.add_space(4.0);
         let narrow = ui.available_width() < 280.0;
         ui.horizontal_wrapped(|ui| {
@@ -257,6 +277,17 @@ impl HymnsView {
         if let Some(h) = chosen {
             self.load(db, h);
         }
+        action
+    }
+
+    /// Ouvre le premier cantique de la liste (le numéro tapé passe en tête) et le prépare depuis
+    /// sa première strophe.
+    pub fn open_first(&mut self, db: &Database, repeat_chorus: bool) -> Option<Prepared> {
+        self.refresh(db);
+        let hymn = self.hymns.first().cloned()?;
+        self.scroll_list = Some(0);
+        self.load(db, hymn);
+        self.prepare(0, repeat_chorus)
     }
 
     /// La fenêtre de l'éditeur : à gauche les paroles, à droite le découpage reconnu.

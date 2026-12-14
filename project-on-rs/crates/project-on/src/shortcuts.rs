@@ -56,9 +56,6 @@ pub const ACTIONS: [(Action, &str, &str, &str); 19] = [
     (Action::Quote, "quote", "Image de citation du direct", "Ctrl+Shift+I"),
 ];
 
-/// Les actions de la 2.8 qui arrivent dans une phase suivante (montrées dans l'aide).
-pub const LATER: [(&str, &str); 1] = [("Miniature YouTube (Ctrl+Shift+Y)", "retirée (couche 1)")];
-
 /// La touche nommée comme dans la 2.8 (`QKeySequence` : « F2 », « PgDown », « B », « Space »…).
 fn key(name: &str) -> Option<Key> {
     let lower = name.to_ascii_lowercase();

@@ -112,7 +112,7 @@ pub fn find(searcher: &mut Searcher, source: Source, query: &str, translation: O
             hits.into_iter()
                 .map(|h| {
                     let excerpt = match &h.target {
-                        Target::Verse { translation, book, chapter, verse: Some(n) } => {
+                        Target::Verse { translation, book, chapter, verse: Some(n), .. } => {
                             let verses = chapters.entry((*translation, *book, *chapter)).or_insert_with(|| {
                                 db.list_translation_verses(*translation, *book, *chapter).unwrap_or_default()
                             });

@@ -63,9 +63,9 @@ fn until(h: &mut Harness<'static, Boot>, done: impl Fn(&App) -> bool) {
 fn verse_live(h: &mut Harness<'static, Boot>) {
     h.get_by_label("Bible").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").click();
+    h.get_by_label_contains("référence").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").type_text("Jean 3:16");
+    h.get_by_label_contains("référence").type_text("Jean 3:16");
     h.run_ok();
     h.key_press(Key::Enter);
     h.run_ok();

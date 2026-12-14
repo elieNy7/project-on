@@ -109,13 +109,30 @@ impl Database {
     pub fn list_hymns(&self, language: Option<&str>, limit: Option<usize>, query: Option<&str>) -> Result<Vec<Hymn>> {
         let mut sql = format!("SELECT {HYMN_COLUMNS} FROM hymn WHERE (? IS NULL OR language = ?)");
         let mut params: Vec<SqlValue> = vec![language.map(str::to_string).into(), language.map(str::to_string).into()];
+        let mut number_first = None;
         if let Some(q) = query.filter(|q| !q.is_empty()) {
             let q = py::strip(q);
             sql.push_str(" AND (title_search LIKE ? OR unaccent(title) LIKE unaccent(?))");
             params.push(format!("%{}%", po_text::search_key(q)).into());
             params.push(format!("%{q}%").into());
+            // Un numéro tapé (« 12 ») : le cantique 12 d'abord (« CV 12 » compris), puis les
+            // numéros qui commencent par 12, avant les autres (112, 212…).
+            if !q.is_empty() && q.chars().all(|c| c.is_ascii_digit()) {
+                number_first = Some(q.to_string());
+            }
         }
-        sql.push_str(" ORDER BY COALESCE(sort_key, ''), number, title COLLATE NOCASE");
+        if let Some(n) = number_first {
+            sql.push_str(
+                " ORDER BY CASE WHEN number = ? OR number LIKE ('% ' || ?) OR number LIKE ('%-' || ?) THEN 0 \
+                 WHEN number LIKE (? || '%') THEN 1 ELSE 2 END,",
+            );
+            for _ in 0..4 {
+                params.push(n.clone().into());
+            }
+            sql.push_str(" COALESCE(sort_key, ''), number, title COLLATE NOCASE");
+        } else {
+            sql.push_str(" ORDER BY COALESCE(sort_key, ''), number, title COLLATE NOCASE");
+        }
         if let Some(limit) = limit {
             sql.push_str(" LIMIT ?");
             params.push(SqlValue::Integer(limit as i64));
@@ -424,6 +441,24 @@ mod tests {
         assert!(db.hymn_exists("  grâce   INFINIE ").unwrap());
         assert!(!db.hymn_exists("Grace infinie").unwrap());
         assert!(db.exact_duplicate_exists("Grâce infinie", &stanzas).unwrap());
+    }
+
+    #[test]
+    fn a_typed_number_lists_that_hymn_first() {
+        let mut db = with_fts();
+        let one = |db: &mut Database, title: &str, number: &str| {
+            db.import_hymn(title, &["Paroles".to_string()], Some(number), "fr").unwrap()
+        };
+        one(&mut db, "Alléluia", "112");
+        one(&mut db, "Béni soit", "120");
+        let twelve = one(&mut db, "Chantons", "12");
+        let prefixed = one(&mut db, "Dieu est bon", "CV 12");
+        let hymns = db.list_hymns(None, None, Some("12")).unwrap();
+        let numbers: Vec<_> = hymns.iter().map(|h| h.number.clone().unwrap_or_default()).collect();
+        assert_eq!(hymns.len(), 4, "{numbers:?}");
+        let first_two: Vec<i64> = hymns[..2].iter().map(|h| h.id).collect();
+        assert!(first_two.contains(&twelve) && first_two.contains(&prefixed), "{numbers:?}");
+        assert_eq!(numbers[2], "120", "puis les numéros qui commencent par 12");
     }
 
     #[test]

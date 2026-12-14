@@ -284,6 +284,50 @@ pub fn normalize_filter_date(value: &str) -> Option<String> {
     Some(v.to_string())
 }
 
+/// Le début de code de prédication que l'opérateur a tapé, pour chercher un sermon par sa date :
+/// « 63-0317M », « 63-0317 », « 63-03 », « 630317 », « 1963-03-17 », « 1963 » ou « 63 ». `None` si
+/// la saisie n'en a pas la forme (un titre).
+pub fn sermon_code_prefix(query: &str) -> Option<String> {
+    let q: String = py::strip(query).chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let chars: Vec<char> = q.chars().collect();
+    // « 1963-03-17 » ou « 1963-03 » : la date complète.
+    if chars.len() >= 7 && chars[4] == '-' && digits(&q[..4]) && (q.starts_with("19") || q.starts_with("20")) {
+        let rest: String = q[5..].chars().filter(|c| *c != '-').collect();
+        if digits(&rest) && rest.len() <= 4 {
+            return Some(format!("{}-{rest}", &q[2..4]));
+        }
+        return None;
+    }
+    // « 1963 » : l'année.
+    if chars.len() == 4 && digits(&q) && (q.starts_with("19") || q.starts_with("20")) {
+        return Some(format!("{}-", &q[2..4]));
+    }
+    // « 630317 » ou « 630317M » : le code sans tiret.
+    let (body, suffix) = match q.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => (&q[..i], &q[i..]),
+        _ => (q.as_str(), ""),
+    };
+    if body.len() == 6 && digits(body) {
+        return Some(format!("{}-{}{suffix}", &body[..2], &body[2..]));
+    }
+    // « 63 », « 63-03 », « 63-0317 », « 63-0317M ».
+    if body.len() >= 2 && digits(&body[..2]) {
+        let tail = &body[2..];
+        if tail.is_empty() {
+            return suffix.is_empty().then(|| format!("{}-", &body[..2]));
+        }
+        if let Some(rest) = tail.strip_prefix('-')
+            && (rest.is_empty() || digits(rest))
+            && rest.len() <= 4
+            && (suffix.is_empty() || rest.len() == 4)
+        {
+            return Some(format!("{}-{rest}{suffix}", &body[..2]));
+        }
+    }
+    None
+}
+
 /// L'année d'un code de prédication : « 65-1231 » → 1965, « 03-0101 » → 2003, « 1953-09-12 » → 1953.
 pub fn sermon_year(date: &str) -> Option<i32> {
     let chars: Vec<char> = date.chars().collect();
@@ -304,6 +348,25 @@ pub fn sermon_year(date: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sermon_codes_typed_by_the_operator() {
+        let code = |q: &str| sermon_code_prefix(q);
+        assert_eq!(code("63-0317M").as_deref(), Some("63-0317M"));
+        assert_eq!(code("63-0317m").as_deref(), Some("63-0317M"));
+        assert_eq!(code("63-0317").as_deref(), Some("63-0317"));
+        assert_eq!(code("63-03").as_deref(), Some("63-03"));
+        assert_eq!(code(" 630317 ").as_deref(), Some("63-0317"));
+        assert_eq!(code("630317E").as_deref(), Some("63-0317E"));
+        assert_eq!(code("1963-03-17").as_deref(), Some("63-0317"));
+        assert_eq!(code("1963").as_deref(), Some("63-"));
+        assert_eq!(code("63").as_deref(), Some("63-"));
+        assert_eq!(code("La Foi"), None);
+        assert_eq!(code("Les sept sceaux"), None);
+        assert_eq!(code("7"), None);
+        assert_eq!(code("63-03M"), None);
+        assert_eq!(code("12345"), None);
+    }
 
     // Valeurs attendues données par la 2.8.
     #[test]

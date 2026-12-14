@@ -212,11 +212,24 @@ impl Database {
             sql.push_str(" AND tradition = ?");
             params.push(t.to_uppercase().into());
         }
-        if let Some(q) = filter.title.filter(|q| !q.is_empty()) {
-            let q = po_text::plain_query(q);
-            sql.push_str(" AND (title_search LIKE ? OR unaccent(title) LIKE unaccent(?))");
+        if let Some(raw) = filter.title.filter(|q| !q.is_empty()) {
+            let q = po_text::plain_query(raw);
+            // Le titre, le code de date tapé (« 63-0317 », « 1963-03-17 ») ou le lieu
+            // (« Jeffersonville ») : le prédicateur cite un sermon par l'un ou l'autre.
+            sql.push_str(" AND (title_search LIKE ? OR unaccent(title) LIKE unaccent(?)");
             params.push(format!("%{}%", po_text::search_key(&q)).into());
             params.push(format!("%{q}%").into());
+            if let Some(code) = po_text::sermon_code_prefix(raw) {
+                // Les dates sont des codes (« 63-0317M ») ou, pour certaines sources, des dates
+                // complètes (« 1963-03-17 »).
+                sql.push_str(" OR UPPER(date) LIKE ? OR date LIKE ?");
+                params.push(format!("{code}%").into());
+                params.push(format!("{}%", iso_prefix(&code)).into());
+            } else if q.chars().count() >= 3 {
+                sql.push_str(" OR unaccent(location) LIKE unaccent(?)");
+                params.push(format!("%{}%", py::strip(&q)).into());
+            }
+            sql.push(')');
         }
         if let Some(place) = filter.location.filter(|l| !l.is_empty()) {
             sql.push_str(" AND unaccent(location) LIKE unaccent(?)");
@@ -627,6 +640,24 @@ fn chapter_suffix(date: &str) -> Option<i64> {
     py::ascii_int(digits).map(i64::from)
 }
 
+/// Le début de date complète d'un début de code : « 63-0317M » → « 1963-03-17 », « 63-03 » →
+/// « 1963-03 », « 63- » → « 1963- » (avant 47 : les années 2000, comme `sermon_year`).
+fn iso_prefix(code: &str) -> String {
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    let Some(yy) = digits.get(..2).and_then(|y| y.parse::<u32>().ok()) else { return String::new() };
+    let year = if yy >= 47 { 1900 + yy } else { 2000 + yy };
+    let rest = &digits[2..];
+    let mut out = format!("{year}-");
+    if !rest.is_empty() {
+        out.push_str(&rest[..rest.len().min(2)]);
+        if rest.len() > 2 {
+            out.push('-');
+            out.push_str(&rest[2..]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,6 +706,30 @@ mod tests {
         assert!(db.list_sermons(&from_1950).unwrap().is_empty());
         assert_eq!(db.list_sermon_years(None, Some("fr"), None).unwrap(), [1947]);
         assert_eq!(db.list_translators("fr").unwrap(), ["VGR"]);
+    }
+
+    #[test]
+    fn the_search_field_finds_a_sermon_by_its_code_or_its_place() {
+        let db = sample();
+        let titled = |q: &str| {
+            db.list_sermons(&SermonFilter { title: Some(q), ..Default::default() })
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        for code in ["47-0412", "470412", "1947-04-12", "47-04", "1947", "47"] {
+            assert_eq!(titled(code), [1], "{code}");
+        }
+        assert!(titled("47-0413").is_empty());
+        assert_eq!(titled("Oakland"), [1], "le lieu");
+        assert_eq!(titled("assurance"), [1], "le titre, toujours");
+        assert_eq!(iso_prefix("63-0317M"), "1963-03-17");
+        assert_eq!(iso_prefix("63-03"), "1963-03");
+        assert_eq!(iso_prefix("63-"), "1963-");
+        assert_eq!(iso_prefix("03-0101"), "2003-01-01");
+        // Les chapitres de livres restent hors de la liste des sermons.
+        assert!(titled("BK").is_empty());
     }
 
     #[test]

@@ -79,6 +79,14 @@ pub enum Origin {
         book: i64,
         chapter: i64,
     },
+    /// Une plage de versets d'un chapitre (« Jean 3:16-18 ») : `first` est le rang du premier
+    /// verset dans le chapitre.
+    Verses {
+        translation: i64,
+        book: i64,
+        chapter: i64,
+        first: usize,
+    },
     Hymn(i64),
     /// Un chapitre d'ouvrage (une ligne de la table `sermon`).
     BookChapter(i64),
@@ -132,7 +140,16 @@ pub struct Marks {
 impl Marks {
     /// L'état de l'entrée `index` d'un programme venu de `origin`.
     pub fn of(&self, origin: &Origin, index: usize) -> (bool, bool) {
-        let hit = |m: &Option<(Origin, usize)>| m.as_ref().is_some_and(|(o, i)| o == origin && *i == index);
+        let hit = |m: &Option<(Origin, usize)>| {
+            m.as_ref().is_some_and(|(o, i)| match (o, origin) {
+                // Une plage de versets se marque dans son chapitre.
+                (
+                    Origin::Verses { translation, book, chapter, first },
+                    Origin::Chapter { translation: t, book: b, chapter: c },
+                ) => (translation, book, chapter) == (t, b, c) && first + i == index,
+                _ => o == origin && *i == index,
+            })
+        };
         (hit(&self.preview), hit(&self.live))
     }
 }
@@ -298,4 +315,20 @@ pub fn empty(ui: &mut Ui, text: &str) {
 pub fn scroll_offset(ui: &Ui, row: usize, row_height: f32) -> f32 {
     let step = row_height + ui.spacing().item_spacing.y;
     (row as f32 * step - ui.available_height() / 3.0).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_verse_range_is_marked_in_its_chapter() {
+        let chapter = Origin::Chapter { translation: 1, book: 43, chapter: 3 };
+        let range = Origin::Verses { translation: 1, book: 43, chapter: 3, first: 15 };
+        // Le deuxième verset de la plage 16-18 (rang 16 du chapitre) est au direct.
+        let marks = Marks { preview: None, live: Some((range, 1)) };
+        assert_eq!(marks.of(&chapter, 16), (false, true));
+        assert_eq!(marks.of(&chapter, 1), (false, false));
+        assert_eq!(marks.of(&Origin::Chapter { translation: 1, book: 43, chapter: 4 }, 16), (false, false));
+    }
 }

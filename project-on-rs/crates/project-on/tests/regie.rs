@@ -108,10 +108,10 @@ fn a_reference_opens_its_chapter_and_the_keys_drive_the_live() {
     let mut h = harness(config(Some(fixture()), None));
     h.get_by_label("Bible").click();
     h.run_ok();
-    let field = h.get_by_label_contains("Référence");
+    let field = h.get_by_label_contains("référence");
     field.click();
     h.run_ok();
-    h.get_by_label_contains("Référence").type_text("Jean 3:16");
+    h.get_by_label_contains("référence").type_text("Jean 3:16");
     h.run_ok();
     press(&mut h, Key::Enter);
     h.run_ok();
@@ -132,6 +132,52 @@ fn a_reference_opens_its_chapter_and_the_keys_drive_the_live() {
     assert_eq!(h.state().get().unwrap().live.as_ref().unwrap().program.current(), 0);
     let slide = h.state().get().unwrap().live.as_ref().unwrap().program.slide();
     assert!(slide.reference.starts_with("Jean 3:1"), "{}", slide.reference);
+}
+
+#[test]
+fn an_abbreviated_range_prepares_its_verses_only_and_a_missing_verse_is_said() {
+    let mut h = harness(config(Some(fixture()), None));
+    h.get_by_label("Bible").click();
+    h.run_ok();
+    h.get_by_label_contains("référence").click();
+    h.run_ok();
+    // « Jn » : l'abréviation française de Jean ; la plage 16 à 18 seule est préparée.
+    h.get_by_label_contains("référence").type_text("Jn 3:16-18");
+    h.run_ok();
+    press(&mut h, Key::Enter);
+    h.run_ok();
+    let app = h.state_mut().app();
+    let preview = app.preview.as_ref().expect("la plage est préparée");
+    assert_eq!(preview.program.title, "Jean 3:16-18");
+    assert!(preview.program.slide().reference.starts_with("Jean 3:16"), "{}", preview.program.slide().reference);
+    let last = preview.program.slide_at(preview.program.len() - 1).unwrap();
+    assert!(last.reference.starts_with("Jean 3:18"), "le dernier slide est le verset 18 : {}", last.reference);
+    // Un verset qui n'existe pas ne prépare rien et le dit.
+    app.preview = None;
+    h.get_by_label_contains("référence").click();
+    h.run_ok();
+    h.get_by_label_contains("référence").type_text("Jean 3:99");
+    h.run_ok();
+    press(&mut h, Key::Enter);
+    h.run_ok();
+    let app = h.state_mut().app();
+    assert!(app.preview.is_none(), "rien n'est préparé");
+    assert!(app.status().contains("Jean 3:99 n'existe pas"), "{}", app.status());
+}
+
+#[test]
+fn a_sermon_is_found_by_its_date_code() {
+    let mut h = harness(config(Some(fixture()), None));
+    h.get_by_label_contains("Rechercher un sermon").click();
+    h.run_ok();
+    h.get_by_label_contains("Rechercher un sermon").type_text("53-0912");
+    h.run_ok();
+    press(&mut h, Key::Enter);
+    h.run_ok();
+    let app = h.state_mut().app();
+    assert_eq!(app.sermons.sermon_count(), 1);
+    let sermon = app.sermons.selected().expect("Entrée ouvre le sermon trouvé");
+    assert_eq!(sermon.title, "La Foi");
 }
 
 #[test]

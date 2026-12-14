@@ -18,7 +18,9 @@ pub mod srt;
 mod titles;
 mod words;
 
-pub use bible::{BibleReference, Book, looks_like_reference, match_book, parse_reference};
+pub use bible::{
+    BibleReference, Book, looks_like_reference, match_book, match_book_in, parse_reference, parse_reference_in,
+};
 pub use clean::{clean_text, html_unescape};
 pub use fold::fold;
 pub use hymn::{is_chorus, stanza_labels, strip_hymn_projection_label};
@@ -27,7 +29,7 @@ pub use split::{MAX_CHARS_PER_SLIDE, MIN_CHARS_PER_SLIDE, split_hymn_stanza, spl
 pub use titles::{
     TitleCandidate, choose_canonical_title, clean_expose_title, clean_hymn_title_for_canonical,
     clean_sermon_title_for_canonical, display_location, expose_chapter_num, expose_ref_parts, format_reference,
-    marker_from_ref, mostly_uppercase, normalize_filter_date, paragraph_marker, sermon_year, title_case_french,
-    title_case_words,
+    marker_from_ref, mostly_uppercase, normalize_filter_date, paragraph_marker, sermon_code_prefix, sermon_year,
+    title_case_french, title_case_words,
 };
 pub use words::words;

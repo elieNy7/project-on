@@ -181,11 +181,17 @@ impl SermonsView {
     fn list_column(&mut self, ui: &mut Ui, db: &Database) {
         // Une colonne étroite : le bouton « Paragraphes » passe sous le champ.
         let stacked = ui.available_width() < 250.0;
+        // Entrée dans le champ : le premier sermon trouvé (« 63-0317M ») s'ouvre.
+        let mut open_first = false;
         let header = |ui: &mut Ui| {
             let room = if stacked { ui.available_width() } else { ui.available_width() - 100.0 };
-            let r = widgets::search_field(ui, &mut self.query, "Rechercher un sermon…", room.max(60.0));
+            let r = widgets::search_field(ui, &mut self.query, "Rechercher un sermon…", room.max(60.0))
+                .on_hover_text("Titre, code de date (63-0317M, 1963-03-17) ou lieu ; Entrée ouvre le premier");
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                open_first = true;
             }
             if widgets::button(ui, None, "Paragraphes", widgets::Tone::Secondary)
                 .on_hover_text("Chercher dans les paragraphes de tous les sermons (Ctrl+G)")
@@ -199,6 +205,13 @@ impl SermonsView {
             ui.vertical(header);
         } else {
             ui.horizontal(header);
+        }
+        if open_first {
+            self.refresh(db);
+            if let Some(first) = self.sermons.first().cloned() {
+                self.scroll_list = Some(0);
+                self.load(db, first);
+            }
         }
         ui.add_space(6.0);
         let mut t = self.translator();

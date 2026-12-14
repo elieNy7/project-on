@@ -77,9 +77,9 @@ fn the_live_reaches_the_web_screens_with_the_next_slide_and_the_hidden_text() {
     let mut h = harness();
     h.get_by_label("Bible").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").click();
+    h.get_by_label_contains("référence").click();
     h.run_ok();
-    h.get_by_label_contains("Référence").type_text("Jean 3:16");
+    h.get_by_label_contains("référence").type_text("Jean 3:16");
     h.run_ok();
     h.key_press(Key::Enter);
     h.run_ok();

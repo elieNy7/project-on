@@ -1,12 +1,15 @@
 //! Bible : la traduction, les livres, la grille des chapitres, les versets. Le champ filtre les
-//! livres par leur nom (« jea » : Jean, 1 Jean…) et ouvre une référence (« Jean 3:16 », « Ps 23 »)
-//! sur Entrée ; les mots du texte se cherchent dans la recherche globale (Ctrl+K).
+//! livres par leur nom (« jea » : Jean, 1 Jean…) et ouvre une référence (« Jean 3:16 », « Ps 23 »,
+//! « Jn 3:16-18 ») sur Entrée ; les mots du texte se cherchent dans la recherche globale (Ctrl+K).
+//!
+//! Une plage de versets prépare ces versets seuls : « Suivant » s'arrête au dernier. Une
+//! référence qui n'existe pas dans la traduction (« Jean 3:99 ») ne prépare rien et le dit.
 
 use egui::{Align, Layout, RichText, ScrollArea, Ui, vec2};
 use po_db::{Database, Translation, TranslationBook};
 use po_design::SlideSource;
 use po_program::{Cue, Entry, bible_entries, bible_title};
-use po_text::{fold, parse_reference};
+use po_text::{fold, parse_reference_in};
 
 use super::{Action, ENTRY_ROW, Marks, Origin, Prepared, choice_action, entry_menu, entry_row, scroll_offset};
 use crate::theme::*;
@@ -27,6 +30,8 @@ pub struct BibleView {
     scroll_verse: Option<usize>,
     /// « Gérer les Bibles… » demandé.
     pub manage: bool,
+    /// Un message pour la barre d'état (une référence introuvable), lu une fois par la régie.
+    pub notice: Option<String>,
 }
 
 impl BibleView {
@@ -97,6 +102,11 @@ impl BibleView {
         self.scroll_verse = Some(0);
     }
 
+    /// La langue de la traduction choisie (« fr », « en »…), pour ses abréviations.
+    fn lang(&self) -> Option<&str> {
+        self.translations.iter().find(|t| Some(t.id) == self.translation).and_then(|t| t.lang.as_deref())
+    }
+
     fn book_name(&self) -> String {
         self.books.iter().find(|b| Some(b.id) == self.book).map(|b| b.name.clone()).unwrap_or_default()
     }
@@ -112,7 +122,9 @@ impl BibleView {
         Some(Prepared { cue, origin: Origin::Chapter { translation: t, book, chapter } })
     }
 
-    /// Ouvre un chapitre (référence tapée ou résultat de recherche), sur le verset demandé.
+    /// Ouvre un chapitre (référence tapée ou résultat de recherche), sur le verset demandé. Avec
+    /// `verse_end`, seuls les versets `verse` à `verse_end` sont préparés. Un chapitre ou un verset
+    /// absent de la traduction ne prépare rien : `notice` le dit à l'opérateur.
     pub fn open(
         &mut self,
         db: &Database,
@@ -120,6 +132,7 @@ impl BibleView {
         book: i64,
         chapter: i64,
         verse: Option<i64>,
+        verse_end: Option<i64>,
     ) -> Option<Prepared> {
         self.ensure_loaded(db);
         if self.translation != Some(translation) {
@@ -129,11 +142,42 @@ impl BibleView {
         if let Some(i) = self.books.iter().position(|b| b.id == book) {
             self.scroll_book = Some(i);
         }
+        let name = self.book_name();
+        if !self.chapters.contains(&chapter) {
+            let last = self.chapters.last().copied().unwrap_or(0);
+            self.notice = Some(format!("{name} {chapter} n'existe pas dans cette Bible ({name} a {last} chapitres)"));
+            return None;
+        }
         self.set_chapter(db, chapter);
-        let index =
-            verse.and_then(|v| self.entries.iter().position(|e| e.reference.ends_with(&format!(":{v}")))).unwrap_or(0);
+        let position = |v: i64| self.entries.iter().position(|e| e.reference.ends_with(&format!(":{v}")));
+        let Some(index) = verse.map_or(Some(0), position) else {
+            let last = self.entries.len();
+            self.notice = Some(format!(
+                "{name} {chapter}:{} n'existe pas dans cette Bible ({name} {chapter} a {last} versets)",
+                verse.unwrap_or(0)
+            ));
+            self.scroll_verse = Some(0);
+            return None;
+        };
         self.scroll_verse = Some(index);
-        self.prepare(index)
+        match verse_end {
+            // La plage s'arrête au dernier verset du chapitre si elle va au-delà.
+            Some(end) => {
+                let last = position(end).unwrap_or(self.entries.len().saturating_sub(1)).max(index);
+                self.prepare_range(index, last)
+            }
+            None => self.prepare(index),
+        }
+    }
+
+    /// Le programme des versets `first` à `last` (rangs dans le chapitre montré), seuls.
+    pub fn prepare_range(&self, first: usize, last: usize) -> Option<Prepared> {
+        let (t, book, chapter) = (self.translation?, self.book?, self.chapter?);
+        let entries = self.entries.get(first..=last)?.to_vec();
+        let verse_of = |i: usize| self.entries.get(i).map(|e| e.reference.rsplit(':').next().unwrap_or("").to_string());
+        let title = format!("{}:{}-{}", bible_title(&self.book_name(), chapter), verse_of(first)?, verse_of(last)?);
+        let cue = Cue::new(SlideSource::Bible, title, entries, 0);
+        Some(Prepared { cue, origin: Origin::Verses { translation: t, book, chapter, first } })
     }
 
     /// Les livres dont le nom correspond au champ (tous s'il est vide).
@@ -148,9 +192,16 @@ impl BibleView {
         let t = self.translation?;
         let books: Vec<po_text::Book> =
             self.books.iter().map(|b| po_text::Book { id: b.id, name: b.name.clone() }).collect();
-        if let Some(r) = parse_reference(&self.query, &books) {
+        if let Some(r) = parse_reference_in(&self.query, &books, self.lang()) {
             self.query.clear();
-            return self.open(db, t, r.book_id, i64::from(r.chapter), r.verse.map(i64::from));
+            return self.open(
+                db,
+                t,
+                r.book_id,
+                i64::from(r.chapter),
+                r.verse.map(i64::from),
+                r.verse_end.map(i64::from),
+            );
         }
         let first = self.shown_books().first().map(|i| self.books[*i].id)?;
         self.query.clear();
@@ -180,8 +231,7 @@ impl BibleView {
                     self.manage = true;
                 }
                 ui.add_space(4.0);
-                let hint =
-                    if books_w < 190.0 { "Livre ou Jean 3:16…" } else { "Livre ou Référence (Jean 3:16)…" };
+                let hint = if books_w < 190.0 { "Livre ou Jn 3:16…" } else { "Livre ou référence (Jn 3:16-18)…" };
                 let r = widgets::search_field(ui, &mut self.query, hint, books_w);
                 if std::mem::take(&mut self.focus_search) {
                     r.request_focus();

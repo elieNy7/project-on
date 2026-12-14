@@ -1150,6 +1150,11 @@ impl App {
         self.live_stage.hidden()
     }
 
+    /// Le message de la barre d'état.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
     /// F5 : ouvre la projection sur l'écran des réglages, ou ferme toutes les projections.
     pub fn toggle_projection(&mut self) {
         if self.projectors.is_empty() {
@@ -1417,7 +1422,7 @@ impl App {
     pub fn open_bible(&mut self, translation: i64, book: i64, chapter: i64, verse: Option<i64>) {
         let Some(db) = self.db.as_ref() else { return };
         self.page = Page::Bible;
-        if let Some(p) = self.bible.open(db, translation, book, chapter, verse) {
+        if let Some(p) = self.bible.open(db, translation, book, chapter, verse, None) {
             self.cue(p);
         }
     }
@@ -1782,6 +1787,10 @@ impl App {
     // ── Fils de rendu et de recherche ───────────────────────────────────────────────────────────
 
     fn poll(&mut self, now: f64) {
+        // Une référence biblique introuvable (« Jean 3:99 ») : dit dans la barre d'état.
+        if let Some(notice) = self.bible.notice.take() {
+            self.status = notice;
+        }
         if let Startup::Copying { handle, .. } = &self.startup
             && handle.is_finished()
             && let Startup::Copying { handle, .. } = std::mem::replace(&mut self.startup, Startup::Ready)
@@ -2602,9 +2611,9 @@ impl App {
     fn open_target(&mut self, target: &search::Target, take: bool) {
         let Some(db) = self.db.as_ref() else { return };
         let prepared = match target {
-            search::Target::Verse { translation, book, chapter, verse } => {
+            search::Target::Verse { translation, book, chapter, verse, verse_end } => {
                 self.page = Page::Bible;
-                self.bible.open(db, *translation, *book, *chapter, *verse)
+                self.bible.open(db, *translation, *book, *chapter, *verse, *verse_end)
             }
             search::Target::Sermon { sermon_id, reference } => {
                 self.page = Page::Sermons;
@@ -2854,7 +2863,11 @@ impl App {
                             .font(regular(10.5))
                             .color(FAINT),
                     )
-                    .on_hover_text("La bêta travaille sur une copie : la 2.8 et ses données ne sont jamais modifiées.");
+                    .on_hover_text(if cfg!(feature = "bascule") {
+                        "Le dossier des données de Project-On : base, playlists et réglages."
+                    } else {
+                        "La bêta travaille sur une copie : la 2.8 et ses données ne sont jamais modifiées."
+                    });
                 }
             });
         });
@@ -2888,10 +2901,6 @@ impl App {
                         ui.end_row();
                     }
                 });
-                widgets::section(ui, "Dans une phase suivante");
-                for (label, phase) in shortcuts::LATER {
-                    ui.label(RichText::new(format!("{label} — {phase}")).font(regular(11.5)).color(FAINT));
-                }
             });
         self.help = open;
     }
