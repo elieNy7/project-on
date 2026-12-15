@@ -1,19 +1,24 @@
-# Project-On 3.0.4
+# Project-On 3.0.5
 
-**Une interface plus compacte, qui s'adapte à la taille de la fenêtre** — la mise à jour garde votre base, vos playlists et vos réglages.
+**Une nouvelle allure, plus nette, et une projection plein écran comme PowerPoint** — la mise à jour garde votre base, vos playlists et vos réglages.
 
 ## Nouveau
 
-- **Côte à côte avec un autre logiciel** : la fenêtre de Project-On peut maintenant être ancrée sur une moitié (ou un tiers) de l'écran avec Windows 11 (touche Windows + ←/→, ou les dispositions d'ancrage). Elle descend jusqu'à 640 × 480 au lieu de 1200 × 700, et tout reste utilisable.
-- **La régie s'adapte à la largeur** : dans une fenêtre étroite, la colonne de gauche ne montre plus que les icônes (le nom de la page apparaît au survol), la colonne Aperçu / Direct se resserre pour laisser sa place à la bibliothèque, et les boutons du direct gardent leur icône seule quand la place manque (le libellé et le raccourci restent dans l'infobulle).
+- **Nouvelle interface** : panneaux plats en bleu nuit et or, barres plus fines, listes compactes. L'Aperçu et le Direct sont côte à côte en haut de la colonne « Sorties », avec Envoyer au direct, Masquer et Projection juste en dessous.
+- **Projection locale toujours en plein écran**, sans bord, sur l'écran de la salle ; si Windows la déplace (écran rebranché, résolution changée), elle y revient d'elle-même.
+- **Les touches de PowerPoint dans la projection** : B ou « . » pour l'écran noir en fondu, T pour masquer le texte, Début / Fin pour le premier et le dernier slide, un numéro puis Entrée pour aller à ce slide.
+- **Réglages → Projection → Écran de la salle** : écran de repos (noir, fond du design ou accueil de l'église), zone de sécurité, fondu au noir à l'ouverture et à la fermeture, et la veille de Windows empêchée pendant la projection.
+- **Un seul écran Web de salle**, qui reprend la projection, avec ses propres réglages (Réglages → Projection Web).
 
 ## Amélioré
 
-- **Un design plus compact** : boutons, champs, textes, lignes des listes et espacements plus petits, barre du haut et barre d'état plus basses ; on voit plus de versets, de paragraphes et de slides à la fois.
-- **Sur un portable** (1366 × 768) : les boutons sous le Direct ne sortent plus de l'écran ; la hauteur des deux moniteurs suit celle de la fenêtre.
-- **Pages en deux colonnes** (Bible, Cantiques, Prédications, Exposé, Livres) : la colonne de gauche se resserre dans une fenêtre étroite ; les champs de recherche et les boutons passent à la ligne au lieu d'être écrasés.
-- **Réglages** : dans une fenêtre étroite, les rubriques ne montrent que leurs icônes et chaque libellé passe au-dessus de son réglage.
-- **Designs et Médias** : la grille des designs choisit son nombre de colonnes selon la place, et rien ne déborde plus sous les moniteurs.
+- **Bible** : abréviations courantes (Jn, Mt, Rm, Es…), plages comme « Jean 3:16-18 », et un message quand la référence n'existe pas.
+- **Cantiques** : un numéro tapé (« 245 ») met ce cantique en tête de liste, Entrée le prépare.
+- **Prédications** : un sermon se trouve par son code de date ou son lieu, Entrée l'ouvre.
+- **Bandeaux Web, HDMI et NDI** : lignes équilibrées, lisibles sans bande, jamais hors de l'écran.
+- **Lower thirds** : seulement ceux de la Bible, des cantiques et des prédications.
+- **Designs, fonds fournis et photos de l'église** présentés en listes au lieu de grilles.
+- **Aide et barre d'état** : plus de textes de développement visibles.
 
 ## À savoir
 
@@ -21,4 +26,4 @@
 
 Windows peut afficher un avertissement SmartScreen : « Informations complémentaires », puis « Exécuter quand même ».
 
-SHA-256 : 5901b0a0bbb7af43484f34a67cc0c938cc806183116ce1820b33928432b198cb
+SHA-256 : 2f6f78d08f7befbfb0d6da75d3531e694943ba02694247aa2ecb18c7b6d0cd6e
