@@ -403,12 +403,10 @@ impl DesignsView {
             );
             return;
         }
-        // Des cartes de 190 à 240 points, autant de colonnes que la page en tient.
-        let gap = ui.spacing().item_spacing.x;
-        let columns = ((page_w + gap) / (190.0 + gap)).floor().max(1.0);
-        let card_w = ((page_w - gap * (columns - 1.0)) / columns).clamp(150.0, 240.0);
-        let columns = columns as usize;
-        for row in designs.chunks(columns) {
+        // Une liste (refonte du 15 décembre 2026) : une ligne par design, son aperçu à gauche.
+        let card_w = page_w;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for row in designs.chunks(1) {
             ui.horizontal(|ui| {
                 for d in row {
                     let selected = self.selected.as_deref() == Some(d.id.as_str());
@@ -434,37 +432,19 @@ impl DesignsView {
                             DesignBody::Room(_) => {}
                         }
                     }
-                    ui.add_space(12.0);
                 }
             });
-            ui.add_space(12.0);
         }
     }
 
+    /// Une ligne de la liste des designs : l'aperçu à gauche, le nom et le type à droite.
     fn card(&self, ui: &mut Ui, d: &Design, width: f32, selected: bool, in_use: bool) -> egui::Response {
-        let height = width * 9.0 / 16.0 + 44.0;
+        const THUMB: f32 = 96.0;
+        let height = THUMB * 9.0 / 16.0 + 10.0;
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-        let t = widgets::hover_t(ui, &response, response.hovered());
+        widgets::paint_tile(ui, rect, &response, if selected { widgets::Mark::Selected } else { widgets::Mark::None });
         let painter = ui.painter();
-        let radius = CornerRadius::same(12);
-        if selected {
-            crate::theme::paint_glow(painter, rect, radius, ACCENT, 0.35);
-        } else {
-            crate::theme::paint_shadow(
-                painter,
-                rect,
-                radius,
-                4,
-                14,
-                Color32::from_black_alpha((70.0 + 50.0 * t) as u8),
-            );
-        }
-        let stroke =
-            if selected { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, BORDER.lerp_to_gamma(BORDER_STRONG, t)) };
-        painter.rect_filled(rect, radius, SURFACE.lerp_to_gamma(RAISED, 0.5 * t));
-        crate::theme::paint_relief(painter, rect, radius, 0.8);
-        painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
-        let image = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(width - 8.0, (width - 8.0) * 9.0 / 16.0));
+        let image = egui::Rect::from_min_size(rect.min + vec2(10.0, 5.0), vec2(THUMB, THUMB * 9.0 / 16.0));
         match self.textures.get(&d.id) {
             Some((_, texture)) => {
                 painter.image(
@@ -475,17 +455,20 @@ impl DesignsView {
                 );
             }
             None => {
-                painter.rect_filled(image, CornerRadius::same(6), WELL);
+                painter.rect_filled(image, CornerRadius::same(crate::theme::RADIUS), WELL);
             }
         }
+        painter.rect_stroke(image, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+        let text_x = image.max.x + 12.0;
+        let text_w = (rect.max.x - text_x - 10.0).max(20.0);
         widgets::paint_text(
             ui,
-            pos2(rect.min.x + 8.0, image.max.y + 12.0),
+            pos2(text_x, rect.center().y - 9.0),
             egui::Align2::LEFT_CENTER,
             &d.name,
-            semibold(12.5),
+            semibold(12.0),
             TEXT,
-            width - 16.0,
+            text_w,
         );
         let mut tag = d.body.kind_label().to_string();
         if !d.builtin {
@@ -496,12 +479,12 @@ impl DesignsView {
         }
         widgets::paint_text(
             ui,
-            pos2(rect.min.x + 8.0, image.max.y + 30.0),
+            pos2(text_x, rect.center().y + 9.0),
             egui::Align2::LEFT_CENTER,
             &tag,
             regular(11.0),
             if in_use { PREVIEW } else { MUTED },
-            width - 16.0,
+            text_w,
         );
         let label = d.name.clone();
         ui.ctx().accesskit_node_builder(response.id, |n| {

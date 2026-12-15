@@ -37,8 +37,8 @@ impl Size {
             (Size::Hero, false) => 40.0,
             (Size::Small, true) => 20.0,
             (Size::Normal, true) => 24.0,
-            (Size::Large, true) => 28.0,
-            (Size::Hero, true) => 34.0,
+            (Size::Large, true) => 24.0,
+            (Size::Hero, true) => 30.0,
         }
     }
 
@@ -50,8 +50,8 @@ impl Size {
             (Size::Hero, false) => bold(14.5),
             (Size::Small, true) => medium(10.5),
             (Size::Normal, true) => medium(12.0),
-            (Size::Large, true) => semibold(12.5),
-            (Size::Hero, true) => bold(13.5),
+            (Size::Large, true) => medium(12.0),
+            (Size::Hero, true) => semibold(12.5),
         }
     }
 
@@ -75,14 +75,9 @@ impl Size {
         if compact() { pad - 2.0 } else { pad }
     }
 
+    /// L'arrondi : le même partout depuis la refonte (contrôles plats).
     fn radius(self) -> u8 {
-        let radius = match self {
-            Size::Small => 6,
-            Size::Normal => 8,
-            Size::Large => 9,
-            Size::Hero => 11,
-        };
-        if compact() { radius - 1 } else { radius }
+        RADIUS
     }
 }
 
@@ -128,14 +123,13 @@ pub fn section_with(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Une carte : surface en relief, bordure fine, coins arrondis, ombre douce.
+/// Une carte : surface plate, bordure fine, petits coins.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     egui::Frame::NONE
         .fill(SURFACE)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(12.0)
+        .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(if compact() { 10 } else { 14 }))
-        .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(90) })
         .show(ui, add)
 }
 
@@ -148,7 +142,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, color: C
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let t = hover_t(ui, &response, response.hovered());
     if t > 0.0 {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), HOVER.gamma_multiply(t));
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), HOVER.gamma_multiply(t));
     }
     let inset = (size * 0.22).round();
     icons::paint(ui.painter(), rect.shrink(inset), icon, color.lerp_to_gamma(TEXT, t));
@@ -162,15 +156,15 @@ pub fn icon_toggle(ui: &mut Ui, icon: Icon, on: bool, color: Color32, tip: &str)
     let t = hover_t(ui, &response, response.hovered());
     let painter = ui.painter();
     if on {
-        painter.rect_filled(rect, CornerRadius::same(8), color.gamma_multiply(0.18));
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), color.gamma_multiply(0.18));
         painter.rect_stroke(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(RADIUS),
             Stroke::new(1.0, color.gamma_multiply(0.45)),
             egui::StrokeKind::Inside,
         );
     } else if t > 0.0 {
-        painter.rect_filled(rect, CornerRadius::same(8), HOVER.gamma_multiply(t));
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), HOVER.gamma_multiply(t));
     }
     let tint = if on {
         color
@@ -254,28 +248,14 @@ fn paint_button(
             FAINT
         }
         Tone::Primary(c) => {
+            // Plat : la couleur pleine, un peu plus claire au survol, plus sombre à l'appui.
             let fill = if pressed { lift(c, -0.14) } else { lift(c, 0.10 * t) };
-            // Le bouton principal se détache : une lueur de sa couleur, plus vive au survol.
-            if enabled && !pressed {
-                crate::theme::paint_shadow(painter, rect, radius, 3, 14, c.gamma_multiply(0.28 + 0.17 * t));
-            }
             painter.rect_filled(rect, radius, fill.gamma_multiply(alpha));
-            crate::theme::paint_relief(painter, rect, radius, if pressed { 0.4 } else { 1.6 });
-            painter.rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0, lift(c, 0.25).gamma_multiply(0.55 * alpha)),
-                egui::StrokeKind::Inside,
-            );
             crate::theme::on_color(c)
         }
         Tone::Secondary => {
             let fill = if pressed { RAISED.lerp_to_gamma(WELL, 0.35) } else { RAISED.lerp_to_gamma(HOVER, t) };
-            if enabled && !pressed {
-                crate::theme::paint_shadow(painter, rect, radius, 2, 6, Color32::from_black_alpha(70));
-            }
             painter.rect_filled(rect, radius, fill.gamma_multiply(alpha));
-            crate::theme::paint_relief(painter, rect, radius, if pressed { 0.3 } else { 1.0 });
             painter.rect_stroke(
                 rect,
                 radius,
@@ -313,7 +293,7 @@ fn paint_button(
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let size = Size::Small;
     let (height, pad) = (size.height(), size.pad());
-    let inset = 3.0;
+    let inset = 2.0;
     let segments: Vec<(T, &str, Arc<Galley>, f32)> = options
         .iter()
         .map(|(v, text)| {
@@ -326,7 +306,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     // Chaque contrôle a ses propres identifiants (plusieurs peuvent partager une page).
     let (outer, base) = ui.allocate_exact_size(vec2(total, height + inset * 2.0), Sense::hover());
     let radius = size.radius();
-    ui.painter().rect(outer, CornerRadius::same(radius + 3), WELL, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    ui.painter().rect(outer, CornerRadius::same(radius + 1), WELL, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
     let mut x = outer.min.x + inset;
     let mut changed = false;
     for (i, (v, label, g, w)) in segments.into_iter().enumerate() {
@@ -338,9 +318,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         let painter = ui.painter();
         let r = CornerRadius::same(radius);
         if selected {
-            crate::theme::paint_shadow(painter, rect, r, 1, 6, Color32::from_black_alpha(90));
             painter.rect_filled(rect, r, HOVER);
-            crate::theme::paint_relief(painter, rect, r, 1.2);
             painter.rect_stroke(rect, r, Stroke::new(1.0, ACCENT.gamma_multiply(0.55)), egui::StrokeKind::Inside);
         } else if t > 0.0 {
             painter.rect_filled(rect, r, SURFACE.gamma_multiply(t));
@@ -359,34 +337,29 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 /// Une petite pastille de texte (traduction, état).
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let g = galley(ui, text, semibold(10.0));
-    let size = vec2(g.size().x + 12.0, 18.0);
+    let size = vec2(g.size().x + 10.0, 16.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(9), color.gamma_multiply(0.16));
+    painter.rect_filled(rect, CornerRadius::same(RADIUS), color.gamma_multiply(0.16));
     painter.rect_stroke(
         rect,
-        CornerRadius::same(9),
+        CornerRadius::same(RADIUS),
         Stroke::new(1.0, color.gamma_multiply(0.35)),
         egui::StrokeKind::Inside,
     );
-    painter.galley(pos2(rect.min.x + 6.0, rect.center().y - g.size().y / 2.0), g, color);
+    painter.galley(pos2(rect.min.x + 5.0, rect.center().y - g.size().y / 2.0), g, color);
     response
 }
 
-/// Une pastille d'état avec son point lumineux (« ● APERÇU », « ● DIRECT »).
+/// Une étiquette d'état pleine (« APERÇU » en vert, « DIRECT » en rouge), façon ProPresenter.
 pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let g = galley(ui, text, semibold(11.0));
-    let size = vec2(g.size().x + 30.0, 22.0);
+    let g = ui.painter().layout_no_wrap(text.to_string(), bold(10.0), crate::theme::on_color(color));
+    let size = vec2(g.size().x + 10.0, 16.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let painter = ui.painter();
-    let r = CornerRadius::same(11);
-    painter.rect_filled(rect, r, color.gamma_multiply(0.14));
-    painter.rect_stroke(rect, r, Stroke::new(1.0, color.gamma_multiply(0.40)), egui::StrokeKind::Inside);
-    let dot = pos2(rect.min.x + 12.0, rect.center().y);
-    painter.circle_filled(dot, 6.0, color.gamma_multiply(0.25));
-    painter.circle_filled(dot, 3.5, color);
-    painter.galley(pos2(rect.min.x + 21.0, rect.center().y - g.size().y / 2.0), g, color);
+    painter.rect_filled(rect, CornerRadius::same(2), color);
+    painter.galley(pos2(rect.min.x + 5.0, rect.center().y - g.size().y / 2.0), g, crate::theme::on_color(color));
     response
 }
 
@@ -415,29 +388,20 @@ impl Mark {
 pub fn paint_tile(ui: &Ui, rect: Rect, response: &Response, mark: Mark) {
     let t = hover_t(ui, response, response.hovered());
     let painter = ui.painter();
-    let radius = CornerRadius::same(10);
-    let base = PANEL.lerp_to_gamma(SURFACE, 0.55 + 0.45 * t);
+    let radius = CornerRadius::same(RADIUS);
     match mark.color() {
+        // Marquée : un fond teinté de sa couleur et un filet plein à gauche.
         Some(c) => {
-            painter.rect_filled(rect, radius, base.lerp_to_gamma(c, 0.13));
-            crate::theme::paint_relief(painter, rect, radius, 0.8);
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, c.gamma_multiply(0.42)), egui::StrokeKind::Inside);
-            let bar = Rect::from_min_size(
-                pos2(rect.min.x + 1.0, rect.min.y + 8.0),
-                vec2(3.0, (rect.height() - 16.0).max(4.0)),
-            );
-            crate::theme::paint_glow(painter, bar, CornerRadius::same(2), c, 0.55);
-            painter.rect_filled(bar, CornerRadius::same(2), c);
+            painter.rect_filled(rect, radius, PANEL.lerp_to_gamma(c, 0.12 + 0.04 * t));
+            let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+            painter.rect_filled(bar, CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 }, c);
         }
+        // Ordinaire : une ligne de liste, séparée de la suivante par un filet ; survol éclairé.
         None => {
-            painter.rect_filled(rect, radius, base);
-            crate::theme::paint_relief(painter, rect, radius, 0.6);
-            painter.rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0, BORDER.lerp_to_gamma(BORDER_STRONG, t).gamma_multiply(0.8)),
-                egui::StrokeKind::Inside,
-            );
+            if t > 0.0 {
+                painter.rect_filled(rect, radius, SURFACE.gamma_multiply(t));
+            }
+            painter.hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, BORDER.gamma_multiply(0.7)));
         }
     }
 }
@@ -456,15 +420,11 @@ pub fn list_row(ui: &mut Ui, selected: bool, height: f32, label: &str) -> (Rect,
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, label));
     let t = hover_t(ui, &response, response.hovered() && !selected);
     let painter = ui.painter();
-    let radius = CornerRadius::same(9);
+    let radius = CornerRadius::same(RADIUS);
     if selected {
-        painter.rect_filled(rect, radius, RAISED.lerp_to_gamma(ACCENT, 0.10));
-        crate::theme::paint_relief(painter, rect, radius, 1.0);
-        painter.rect_stroke(rect, radius, Stroke::new(1.0, ACCENT.gamma_multiply(0.30)), egui::StrokeKind::Inside);
-        let bar =
-            Rect::from_min_size(pos2(rect.min.x + 1.0, rect.min.y + 8.0), vec2(3.0, (rect.height() - 16.0).max(4.0)));
-        crate::theme::paint_glow(painter, bar, CornerRadius::same(2), ACCENT, 0.6);
-        painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+        painter.rect_filled(rect, radius, PANEL.lerp_to_gamma(ACCENT, 0.12));
+        let bar = Rect::from_min_size(rect.min, vec2(2.0, rect.height()));
+        painter.rect_filled(bar, CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 }, ACCENT);
     } else if t > 0.0 {
         painter.rect_filled(rect, radius, SURFACE.gamma_multiply(t));
     }
@@ -524,16 +484,13 @@ pub fn paint_wrapped(
 
 /// Un champ de recherche : loupe, texte, croix pour effacer. Rend la réponse du champ.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    let height = Size::Normal.height() + 6.0;
+    let height = Size::Normal.height();
     let (outer, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    // Le contour s'éclaire en or quand le champ a le clavier (l'état de l'image précédente).
+    // Le contour devient or quand le champ a le clavier (l'état de l'image précédente).
     let focus_id = ui.scope_id().with(("champ-recherche", hint));
     let focused = ui.ctx().memory(|m| m.focused()).is_some_and(|f| f == focus_id);
     let t = ui.ctx().animate_bool_with_time(focus_id.with("focus"), focused, HOVER_TIME);
-    let radius = CornerRadius::same((height / 2.0) as u8);
-    if t > 0.0 {
-        crate::theme::paint_glow(ui.painter(), outer, radius, ACCENT, 0.30 * t);
-    }
+    let radius = CornerRadius::same(RADIUS);
     ui.painter().rect(
         outer,
         radius,
@@ -541,12 +498,12 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
         Stroke::new(1.0, BORDER_STRONG.lerp_to_gamma(ACCENT, 0.7 * t)),
         egui::StrokeKind::Inside,
     );
-    let glyph = Rect::from_center_size(pos2(outer.min.x + 17.0, outer.center().y), Vec2::splat(14.0));
+    let glyph = Rect::from_center_size(pos2(outer.min.x + 14.0, outer.center().y), Vec2::splat(13.0));
     icons::paint(ui.painter(), glyph, Icon::Search, FAINT.lerp_to_gamma(ACCENT, t));
     let clear = !text.is_empty();
     let edit_rect = Rect::from_min_max(
-        pos2(outer.min.x + 32.0, outer.min.y + 2.0),
-        pos2(outer.max.x - if clear { 30.0 } else { 12.0 }, outer.max.y - 2.0),
+        pos2(outer.min.x + 26.0, outer.min.y + 1.0),
+        pos2(outer.max.x - if clear { 26.0 } else { 8.0 }, outer.max.y - 1.0),
     );
     let response = ui.put(
         edit_rect,
@@ -555,12 +512,12 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
             .hint_text(RichText::new(hint).color(FAINT))
             .frame(egui::Frame::NONE)
             .align(Align2::LEFT_CENTER)
-            .font(regular(13.0)),
+            .font(regular(12.0)),
     );
     // Le nom du champ pour les lecteurs d'écran (et les essais) : son invite.
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(hint));
     if clear {
-        let x = Rect::from_center_size(pos2(outer.max.x - 15.0, outer.center().y), Vec2::splat(20.0));
+        let x = Rect::from_center_size(pos2(outer.max.x - 13.0, outer.center().y), Vec2::splat(18.0));
         let r = ui.interact(x, response.id.with("effacer"), Sense::click());
         icons::paint(ui.painter(), x.shrink(4.0), Icon::X, if r.hovered() { TEXT } else { FAINT });
         if r.clicked() {

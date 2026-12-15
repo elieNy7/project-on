@@ -548,7 +548,7 @@ impl PlaylistView {
             if count > 1 { "s" } else { "" }
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        ui.painter().rect_filled(rect, CornerRadius::same(6), WELL);
+        ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), WELL);
         let chevron = if collapsed { icons::Icon::ChevronRight } else { icons::Icon::ChevronDown };
         icons::paint(
             ui.painter(),

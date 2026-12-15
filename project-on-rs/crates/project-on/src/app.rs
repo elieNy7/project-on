@@ -2300,8 +2300,8 @@ impl App {
         }
         self.keyboard();
         self.recovery_banner(ui);
-        // Le fond bleu nuit, puis les cartes de la régie posées dessus avec un espace entre elles.
-        crate::theme::paint_backdrop(ui.painter(), ui.ctx().content_rect());
+        // Les panneaux de la régie, plats et collés : le point laissé entre eux montre les filets.
+        crate::theme::paint_seams(ui.painter(), ui.ctx().content_rect());
         let shell = Shell::of(ui.ctx().content_rect().size());
         let gap = |left: i8, right: i8| Margin { left, right, top: 1, bottom: 1 };
         egui::Panel::top("barre")
@@ -2318,26 +2318,18 @@ impl App {
             .exact_size(shell.rail)
             .resizable(false)
             .show_separator_line(false)
-            .frame(crate::theme::card_frame(Shell::RAIL_INNER as i8, gap(Shell::EDGE, Shell::GAP)))
-            .show(ui, |ui| {
-                crate::theme::card_sheen(ui, Shell::RAIL_INNER);
-                self.rail(ui, shell);
-            });
+            .frame(crate::theme::card_frame(Shell::RAIL_INNER as i8, gap(0, Shell::GAP)))
+            .show(ui, |ui| self.rail(ui, shell));
         egui::Panel::right("moniteurs")
             .exact_size(shell.monitors)
             .resizable(false)
             .show_separator_line(false)
-            .frame(crate::theme::card_frame(Shell::INNER as i8, gap(Shell::GAP, Shell::EDGE)))
-            .show(ui, |ui| {
-                crate::theme::card_sheen(ui, Shell::INNER);
-                self.monitors(ui, now, shell);
-            });
-        egui::CentralPanel::no_frame()
-            .frame(crate::theme::card_frame(Shell::INNER as i8, gap(Shell::GAP, Shell::GAP)))
-            .show(ui, |ui| {
-                crate::theme::card_sheen(ui, Shell::INNER);
-                self.library(ui);
-            });
+            .frame(crate::theme::card_frame(Shell::INNER as i8, gap(Shell::GAP, 0)))
+            .show(ui, |ui| self.monitors(ui, now, shell));
+        egui::CentralPanel::no_frame().frame(crate::theme::card_frame(Shell::INNER as i8, gap(0, 0))).show(ui, |ui| {
+            crate::theme::panel_header(ui, Shell::INNER, self.page.label(), |_| {});
+            self.library(ui);
+        });
         self.add_window(ui);
         self.preflight_window(ui);
         self.history_window(ui);
@@ -2663,15 +2655,20 @@ impl App {
         ui.horizontal_centered(|ui| {
             logo_mark(ui);
             if shell.width >= 1100.0 {
-                ui.label(RichText::new("Project-On").font(bold(16.0)).color(TEXT));
+                ui.label(RichText::new("Project-On").font(bold(13.0)).color(TEXT));
             }
             if shell.width >= 1280.0 {
                 widgets::chip(ui, if cfg!(feature = "bascule") { "3.0" } else { "3.0 bêta" }, ACCENT);
             }
-            ui.add_space(if shell.narrow() { 6.0 } else { 16.0 });
+            if !shell.narrow() {
+                ui.add_space(4.0);
+                let (sep, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(sep, CornerRadius::ZERO, BORDER);
+            }
+            ui.add_space(if shell.narrow() { 4.0 } else { 6.0 });
             // La place laissée à droite : l'horloge, les écrans Web et la projection.
             let right = if shell.narrow() { 150.0 } else { 330.0 };
-            let width = (ui.available_width() - right).clamp(140.0, 440.0);
+            let width = (ui.available_width() - right).clamp(140.0, 380.0);
             let hint = if width < 260.0 { "Rechercher…  Ctrl+K" } else { "Rechercher partout…  Ctrl+K" };
             let r = widgets::search_field(ui, &mut self.global.query, hint, width);
             if std::mem::take(&mut self.global.focus) {
@@ -2754,9 +2751,10 @@ impl App {
 
     fn rail(&mut self, ui: &mut Ui, shell: Shell) {
         ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let labels = shell.rail_labels;
         // Une fenêtre basse : des lignes plus serrées, pour que les dix pages tiennent.
-        let row = if shell.height < 640.0 { 27.0 } else { 32.0 };
+        let row = if shell.height < 640.0 { 25.0 } else { 28.0 };
         for (i, page) in Page::ALL.into_iter().enumerate() {
             let tip = format!("{} (Ctrl+{})", page.label(), i + 1);
             if rail_row(ui, self.page == page, page, page.icon(), (labels, row), &tip) {
@@ -2764,7 +2762,9 @@ impl App {
             }
         }
         ui.add_space(6.0);
-        ui.separator();
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line.shrink2(vec2(6.0, 0.0)), CornerRadius::ZERO, BORDER);
+        ui.add_space(6.0);
         let extra = [
             (Page::Designs, Icon::SwatchBook, "Designs, lower thirds, sous-titres, NDI et HDMI (Ctrl+7)"),
             (Page::Settings, Icon::Settings, "Réglages, sauvegardes, contrôle avant culte (Ctrl+8)"),
@@ -2779,10 +2779,11 @@ impl App {
                 }
             }
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(4.0);
             let r = if labels {
-                widgets::button(ui, Some(Icon::Info), "Raccourcis  F1", Tone::Secondary)
+                let w = ui.available_width() - 8.0;
+                widgets::button_sized(ui, w, Size::Normal, Some(Icon::Info), "Raccourcis  F1", Tone::Secondary, true)
             } else {
                 widgets::icon_button(ui, Icon::Info, "Raccourcis clavier (F1)")
             };
@@ -2793,38 +2794,60 @@ impl App {
     }
 
     fn monitors(&mut self, ui: &mut Ui, now: f64, shell: Shell) {
+        crate::theme::panel_header(ui, Shell::INNER, "Sorties", |_| {});
         let width = ui.available_width();
-        let height = width * 9.0 / 16.0;
+        // L'Aperçu et le Direct côte à côte, petits (façon ProPresenter).
+        let gap = 8.0;
+        let half = ((width - gap) / 2.0).floor();
+        let height = (half * 9.0 / 16.0).round();
         // Une colonne étroite : les commandes sans leur raccourci (il reste dans l'infobulle).
         let short = width < 380.0;
+        let top = ui.cursor().min;
+        let left = egui::Rect::from_min_size(top, vec2(half, 20.0 + height));
+        let right = egui::Rect::from_min_size(pos2(top.x + half + gap, top.y), vec2(half, 20.0 + height));
+        ui.allocate_rect(left.union(right), Sense::hover());
         // Aperçu.
-        monitor_header(ui, "APERÇU", PREVIEW, self.preview.as_ref());
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        crate::theme::paint_glow(
-            ui.painter(),
-            rect,
-            CornerRadius::same(6),
-            PREVIEW,
-            if self.preview.is_some() { 0.32 } else { 0.10 },
-        );
-        ui.painter().rect_filled(rect, CornerRadius::same(4), WELL);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+        monitor_header(&mut child, "APERÇU", PREVIEW, self.preview.as_ref());
+        let rect = egui::Rect::from_min_size(pos2(left.min.x, left.max.y - height), vec2(half, height));
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
         self.preview_stage.paint(ui.painter(), rect, now);
         ui.painter().rect_stroke(
-            rect.expand(1.0),
-            CornerRadius::same(6),
-            Stroke::new(1.5, PREVIEW.gamma_multiply(0.75)),
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.5, if self.preview.is_some() { PREVIEW } else { BORDER_STRONG }),
             egui::StrokeKind::Outside,
         );
         if self.preview.is_none() {
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
+            widgets::paint_wrapped(
+                ui,
+                rect.center() - vec2(rect.width() / 2.0 - 10.0, 14.0),
                 "Cliquez un verset, une strophe ou un paragraphe",
-                regular(12.0),
+                regular(11.0),
                 FAINT,
+                rect.width() - 20.0,
+                2,
             );
         }
-        ui.add_space(6.0);
+        // Direct.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::top_down(Align::Min)));
+        monitor_header(&mut child, "DIRECT", LIVE, self.live.as_ref());
+        let rect = egui::Rect::from_min_size(pos2(right.min.x, right.max.y - height), vec2(half, height));
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+        self.live_stage.paint(ui.painter(), rect, now);
+        if let Some(texture) = self.video.as_ref().and_then(|v| v.texture()) {
+            crate::video::paint(ui.painter(), rect, texture);
+        }
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.5, if self.live.is_some() { LIVE } else { BORDER_STRONG }),
+            egui::StrokeKind::Outside,
+        );
+        if self.live_stage.hidden() {
+            ui.painter().text(rect.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, "TEXTE MASQUÉ", semibold(10.5), WARN);
+        }
+        ui.add_space(8.0);
         let take_key = self.shortcuts.text(Key2::Take);
         let take = if short { "Envoyer au direct".to_string() } else { format!("Envoyer au direct   {take_key}") };
         let size = if shell.short() { Size::Large } else { Size::Hero };
@@ -2834,43 +2857,12 @@ impl App {
         {
             self.take();
         }
-        ui.add_space(if shell.short() { 6.0 } else { 10.0 });
-        // Direct.
-        monitor_header(ui, "DIRECT", LIVE, self.live.as_ref());
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        crate::theme::paint_glow(
-            ui.painter(),
-            rect,
-            CornerRadius::same(6),
-            LIVE,
-            if self.live.is_some() { 0.40 } else { 0.10 },
-        );
-        ui.painter().rect_filled(rect, CornerRadius::same(4), WELL);
-        self.live_stage.paint(ui.painter(), rect, now);
-        if let Some(texture) = self.video.as_ref().and_then(|v| v.texture()) {
-            crate::video::paint(ui.painter(), rect, texture);
-        }
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            CornerRadius::same(6),
-            Stroke::new(1.5, LIVE.gamma_multiply(0.85)),
-            egui::StrokeKind::Outside,
-        );
-        if self.live_stage.hidden() {
-            ui.painter().text(
-                rect.left_top() + vec2(10.0, 10.0),
-                Align2::LEFT_TOP,
-                "TEXTE MASQUÉ",
-                semibold(11.0),
-                WARN,
-            );
-        }
         ui.add_space(6.0);
         self.video_controls(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let live = self.live.is_some();
-            let arrow = Size::Large.height() + 8.0;
+            let arrow = 34.0;
             if widgets::button_sized(ui, arrow, Size::Large, Some(Icon::ChevronLeft), "", Tone::Secondary, live)
                 .on_hover_text("Slide précédent (Page précédente, ←)")
                 .clicked()
@@ -2881,7 +2873,7 @@ impl App {
             let hide_key = self.shortcuts.text(Key2::Hide);
             let hide = if short { hide_label.to_string() } else { format!("{hide_label}  {hide_key}") };
             let icon = if self.live_stage.hidden() { Icon::Eye } else { Icon::EyeOff };
-            let w = ((ui.available_width() - arrow * 2.0 - 18.0) / 2.0).max(36.0);
+            let w = ((width - arrow * 2.0 - 18.0) / 2.0).floor().max(36.0);
             // Étroits : le libellé sans icône, puis l'icône seule (le libellé reste dans l'infobulle).
             let tiny = w < 74.0;
             let bare = w < 118.0;
@@ -2921,40 +2913,58 @@ impl App {
                 self.step(1);
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         // Le programme au direct : chaque slide, cliquable.
-        let Some(live) = self.live.as_ref() else { return };
-        widgets::section(ui, &format!("Programme au direct · {} slides", live.program.len()));
+        let Some(live) = self.live.as_ref() else {
+            crate::theme::panel_header(ui, Shell::INNER, "Programme au direct", |_| {});
+            return;
+        };
+        let title = format!("Programme au direct · {} slides", live.program.len());
+        crate::theme::panel_header(ui, Shell::INNER, &title, |_| {});
         let current = live.program.current();
         let mut jump = None;
         let rows: Vec<(String, String)> =
             live.program.slides.iter().map(|s| (s.reference.clone(), s.text.replace('\n', " "))).collect();
         let mut area = ScrollArea::vertical().id_salt("programme-direct").auto_shrink([false, false]);
+        const ROW: f32 = 28.0;
         if std::mem::take(&mut self.follow_live) {
-            area = area.vertical_scroll_offset(crate::library::scroll_offset(ui, current, 36.0));
+            area = area.vertical_scroll_offset(crate::library::scroll_offset(ui, current, ROW));
         }
-        area.show_rows(ui, 36.0, rows.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        area.show_rows(ui, ROW, rows.len(), |ui, range| {
             for i in range {
                 let (reference, text) = &rows[i];
-                let (rect, r) = widgets::list_row(ui, i == current, 34.0, reference);
-                ui.add_space(2.0);
-                widgets::paint_text(
+                let on = i == current;
+                let (rect, r) = widgets::list_row(ui, false, ROW, reference);
+                if on {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(crate::theme::RADIUS),
+                        PANEL.lerp_to_gamma(LIVE, 0.14),
+                    );
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                        CornerRadius::ZERO,
+                        LIVE,
+                    );
+                }
+                let r_rect = widgets::paint_text(
                     ui,
-                    pos2(rect.min.x + 12.0, rect.min.y + 3.0),
-                    Align2::LEFT_TOP,
+                    pos2(rect.min.x + 10.0, rect.center().y),
+                    Align2::LEFT_CENTER,
                     reference,
-                    semibold(10.5),
-                    if i == current { LIVE } else { ACCENT },
-                    rect.width() - 20.0,
+                    semibold(11.5),
+                    if on { LIVE } else { ACCENT },
+                    (rect.width() * 0.4).max(60.0),
                 );
                 widgets::paint_text(
                     ui,
-                    pos2(rect.min.x + 12.0, rect.min.y + 18.0),
-                    Align2::LEFT_TOP,
+                    pos2(r_rect.max.x + 10.0, rect.center().y),
+                    Align2::LEFT_CENTER,
                     text,
-                    regular(11.0),
-                    MUTED,
-                    rect.width() - 20.0,
+                    regular(11.5),
+                    if on { TEXT } else { MUTED },
+                    (rect.max.x - r_rect.max.x - 20.0).max(10.0),
                 );
                 if r.clicked() {
                     jump = Some(i);
@@ -3022,37 +3032,32 @@ impl App {
 
 /// Le logo de Project-On dans la barre du haut, sur une ombre douce.
 fn logo_mark(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-    let painter = ui.painter();
-    crate::theme::paint_shadow(painter, rect, CornerRadius::same(7), 2, 10, Color32::from_black_alpha(140));
-    crate::theme::paint_glow(painter, rect, CornerRadius::same(8), ACCENT, 0.10);
-    crate::theme::paint_logo(painter, rect);
+    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+    crate::theme::paint_logo(ui.painter(), rect);
 }
 
 fn monitor_header(ui: &mut Ui, title: &str, color: Color32, shown: Option<&Shown>) {
     ui.horizontal(|ui| {
+        ui.set_height(20.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
         widgets::status_pill(ui, title, color);
         if let Some(s) = shown {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{}/{}", s.program.current() + 1, s.program.len()))
-                        .font(medium(11.5))
+                        .font(medium(11.0))
                         .color(MUTED),
                 );
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(RichText::new(&s.program.title).font(regular(11.5)).color(MUTED)).truncate());
+                ui.add(egui::Label::new(RichText::new(&s.program.title).font(regular(11.0)).color(MUTED)).truncate());
             });
         }
     });
-    ui.add_space(4.0);
 }
 
 /// Le grand logo des écrans d'accueil et d'attente.
 fn big_logo(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
     let painter = ui.painter();
-    crate::theme::paint_shadow(painter, rect, CornerRadius::same(22), 10, 32, Color32::from_black_alpha(160));
-    crate::theme::paint_glow(painter, rect, CornerRadius::same(22), ACCENT, 0.12);
     crate::theme::paint_logo(painter, rect);
     ui.add_space(18.0);
 }
@@ -3115,7 +3120,7 @@ fn waiting(ui: &mut Ui, title: &str, message: &str) {
 
 /// Les barres du haut et du bas : posées sur le fond, sans carte.
 fn bar_frame() -> egui::Frame {
-    egui::Frame::new().inner_margin(Margin::symmetric(12, 4))
+    egui::Frame::new().fill(crate::theme::HEADER).inner_margin(Margin::symmetric(10, 0))
 }
 
 /// La disposition de la régie selon la taille de la fenêtre : en plein écran, sur un portable, ou
@@ -3134,28 +3139,31 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    const BAR: f32 = 42.0;
-    const STATUS: f32 = 24.0;
-    /// La marge intérieure des cartes, et celle du rail.
-    const INNER: f32 = 10.0;
-    const RAIL_INNER: f32 = 7.0;
-    /// L'espace entre les cartes, et au bord de la fenêtre.
-    const GAP: i8 = 3;
-    const EDGE: i8 = 6;
+    const BAR: f32 = 34.0;
+    const STATUS: f32 = 22.0;
+    /// La marge intérieure des panneaux, et celle du rail.
+    const INNER: f32 = 8.0;
+    const RAIL_INNER: f32 = 0.0;
+    /// L'espace entre les panneaux : un point, où se voit le filet.
+    const GAP: i8 = 1;
+    /// Les deux bandes d'en-tête de la colonne (Sorties, Programme au direct).
+    const HEADERS: f32 = 2.0 * crate::theme::HEADER_HEIGHT;
 
     fn of(size: egui::Vec2) -> Self {
         let (width, height) = (size.x, size.y);
         let rail_labels = width >= 1280.0;
-        let rail = if rail_labels { 158.0 } else { 54.0 };
-        // Les deux moniteurs 16:9 et ce qui les entoure (en-têtes, envoi au direct, commandes,
-        // quelques lignes du programme) doivent tenir en hauteur : la colonne s'étrécit sinon.
-        let column = height - Self::BAR - Self::STATUS - 8.0;
-        let around = 2.0 * Self::INNER + 2.0 * 30.0 + 34.0 + 28.0 + 30.0 + 110.0;
-        let by_height = (column - around).max(0.0) * 16.0 / 18.0 + 2.0 * Self::INNER;
-        let by_width = (width * 0.32).clamp(250.0, 470.0);
+        let rail = if rail_labels { 156.0 } else { 48.0 };
+        // L'Aperçu et le Direct côte à côte (refonte du 15 décembre 2026, façon ProPresenter) :
+        // petits, en haut de la colonne ; sous eux, l'envoi au direct, les commandes et le programme.
+        // La colonne s'étrécit si la fenêtre est basse, pour garder quelques lignes du programme.
+        let column = height - Self::BAR - Self::STATUS - 2.0;
+        let around = Self::HEADERS + 2.0 * Self::INNER + 20.0 + 30.0 + 24.0 + 24.0 + 110.0;
+        let monitor_h = (column - around).max(60.0);
+        let by_height = monitor_h * 16.0 / 9.0 * 2.0 + 8.0 + 2.0 * Self::INNER;
+        let by_width = (width * 0.31).clamp(280.0, 500.0);
         // La bibliothèque garde au moins 320 points.
-        let room = width - rail - 2.0 * f32::from(Self::EDGE) - 4.0 * f32::from(Self::GAP) - 320.0;
-        let monitors = by_width.min(by_height).min(room).max(220.0);
+        let room = width - rail - 2.0 * f32::from(Self::GAP) - 320.0;
+        let monitors = by_width.min(by_height).min(room).max(240.0);
         Shell { width, height, rail, rail_labels, monitors }
     }
 
@@ -3174,21 +3182,20 @@ impl Shell {
 /// Vrai si elle est cliquée.
 fn rail_row(ui: &mut Ui, selected: bool, page: Page, icon: Icon, (labels, height): (bool, f32), tip: &str) -> bool {
     let (rect, r) = widgets::list_row(ui, selected, height, page.label());
-    ui.add_space(2.0);
-    let center = if labels { pos2(rect.min.x + 19.0, rect.center().y) } else { rect.center() };
+    let center = if labels { pos2(rect.min.x + 18.0, rect.center().y) } else { rect.center() };
     icons::paint(
         ui.painter(),
-        egui::Rect::from_center_size(center, vec2(16.0, 16.0)),
+        egui::Rect::from_center_size(center, vec2(14.0, 14.0)),
         icon,
         if selected { ACCENT } else { MUTED },
     );
     if labels {
         widgets::paint_text(
             ui,
-            pos2(rect.min.x + 36.0, rect.center().y),
+            pos2(rect.min.x + 34.0, rect.center().y),
             Align2::LEFT_CENTER,
             page.label(),
-            medium(12.5),
+            if selected { semibold(12.0) } else { regular(12.0) },
             if selected { TEXT } else { MUTED },
             rect.width() - 44.0,
         );

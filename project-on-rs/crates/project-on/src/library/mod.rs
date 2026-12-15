@@ -166,7 +166,13 @@ pub fn item_row(ui: &mut Ui, selected: bool, title: &str, subtitle: &str, chip: 
         let g = ui.painter().layout_no_wrap(chip.to_string(), semibold(10.0), MUTED);
         let w = g.size().x + 12.0;
         let r = Rect::from_min_size(pos2(rect.max.x - w - 8.0, rect.center().y - 9.0), vec2(w, 18.0));
-        ui.painter().rect(r, CornerRadius::same(9), RAISED, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+        ui.painter().rect(
+            r,
+            CornerRadius::same(crate::theme::RADIUS),
+            RAISED,
+            Stroke::new(1.0, BORDER),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().galley(pos2(r.min.x + 6.0, r.center().y - g.size().y / 2.0), g, MUTED);
         w + 12.0
     } else {

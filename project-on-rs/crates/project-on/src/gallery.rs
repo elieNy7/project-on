@@ -173,40 +173,38 @@ impl Gallery {
         self.refresh(ui.ctx(), photos);
         let mut changed = false;
         let mut remove = None;
-        let (tw, th) = (THUMB[0] as f32 * 0.75, THUMB[1] as f32 * 0.75);
-        ui.horizontal_wrapped(|ui| {
-            for (i, path) in photos.iter().enumerate() {
-                ui.vertical(|ui| {
-                    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    match self.thumbs.get(path) {
-                        Some(texture) => {
-                            ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(tw, th)))
-                                .on_hover_text(path.as_str());
-                        }
-                        None => {
-                            let (rect, _) = ui.allocate_exact_size(egui::vec2(tw, th), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0, SURFACE);
-                            let note = if self.failed.contains(path) { "illisible" } else { "…" };
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, note, regular(11.0), FAINT);
-                        }
+        // Une liste (refonte du 15 décembre 2026) : une ligne par photo, sa vignette à gauche.
+        let (tw, th) = (64.0, 36.0);
+        for (i, path) in photos.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.set_height(th + 6.0);
+                let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                match self.thumbs.get(path) {
+                    Some(texture) => {
+                        ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(tw, th)))
+                            .on_hover_text(path.as_str());
                     }
-                    ui.horizontal(|ui| {
-                        ui.set_width(tw);
-                        let short: String = name.chars().take(18).collect();
-                        ui.label(RichText::new(short).font(regular(10.5)).color(FAINT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("✕")
-                                .on_hover_text(format!("Retirer « {name} » de la galerie (le fichier reste)"))
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                        });
+                    None => {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(tw, th), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 0.0, SURFACE);
+                        let note = if self.failed.contains(path) { "illisible" } else { "…" };
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, note, regular(11.0), FAINT);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("✕")
+                        .on_hover_text(format!("Retirer « {name} » de la galerie (le fichier reste)"))
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&name).font(regular(12.0)).color(MUTED)).truncate());
                     });
                 });
-            }
-        });
+            });
+        }
         if let Some(i) = remove {
             photos.remove(i);
             changed = true;

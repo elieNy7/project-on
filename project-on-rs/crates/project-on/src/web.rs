@@ -306,10 +306,10 @@ fn chip_button(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let t = crate::widgets::hover_t(ui, &response, response.hovered());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(11), color.gamma_multiply(0.16 + 0.10 * t));
+    painter.rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), color.gamma_multiply(0.16 + 0.10 * t));
     painter.rect_stroke(
         rect,
-        CornerRadius::same(11),
+        CornerRadius::same(crate::theme::RADIUS),
         egui::Stroke::new(1.0, color.gamma_multiply(0.35 + 0.25 * t)),
         egui::StrokeKind::Inside,
     );

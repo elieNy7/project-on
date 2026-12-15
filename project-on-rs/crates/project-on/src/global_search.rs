@@ -436,7 +436,13 @@ fn filter_pill(ui: &mut Ui, source: Source, filters: &mut Filters) {
     } else {
         (SURFACE.gamma_multiply(0.5 + 0.5 * t), BORDER_STRONG, MUTED)
     };
-    painter.rect(rect, CornerRadius::same(13), fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    painter.rect(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS),
+        fill,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
     let check = Rect::from_center_size(pos2(rect.min.x + 14.0, rect.center().y), vec2(12.0, 12.0));
     if on {
         icons::paint(painter, check, Icon::Check, ACCENT);

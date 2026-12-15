@@ -323,7 +323,8 @@ fn same_file(a: &str, b: &str) -> bool {
     !a.trim().is_empty() && norm(a) == norm(b)
 }
 
-/// Les fonds fournis : une grille de vignettes ; un clic choisit le fond. Rend vrai au choix.
+/// Les fonds fournis : une liste (une ligne par fond, sa vignette à gauche) ; un clic choisit le
+/// fond. Rend vrai au choix.
 fn backgrounds_grid(
     ui: &mut Ui,
     gallery: &mut crate::gallery::Gallery,
@@ -335,43 +336,36 @@ fn backgrounds_grid(
     }
     gallery.prefetch(ui.ctx(), backgrounds, false);
     let mut picked = false;
-    let gap = 10.0;
-    let columns = ((ui.available_width() + gap) / (128.0 + gap)).floor().max(2.0);
-    let tile_w = (ui.available_width() - gap * (columns - 1.0)) / columns;
-    let tile = vec2(tile_w, tile_w * 9.0 / 16.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
+    let thumb = vec2(64.0, 36.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         for path in backgrounds {
             let name = background_name(path);
-            let (rect, r) = ui.allocate_exact_size(tile, Sense::click());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Fond : {name}")));
             let selected = same_file(value, path);
-            let t = widgets::hover_t(ui, &r, r.hovered());
+            let (rect, r) = widgets::list_row(ui, selected, thumb.y + 8.0, &format!("Fond : {name}"));
             let painter = ui.painter();
-            let radius = CornerRadius::same(8);
-            if selected {
-                crate::theme::paint_glow(painter, rect, radius, ACCENT, 0.45);
-            } else {
-                crate::theme::paint_shadow(painter, rect, radius, 3, 10, Color32::from_black_alpha(110));
-            }
+            let image = Rect::from_min_size(pos2(rect.min.x + 10.0, rect.min.y + 4.0), thumb);
             match gallery.thumb(ui.ctx(), path, false) {
                 crate::gallery::Thumb::Ready(texture) => {
-                    widgets::paint_image_rounded(painter, rect, texture.id(), radius)
+                    widgets::paint_image_rounded(painter, image, texture.id(), CornerRadius::ZERO)
                 }
                 _ => {
-                    painter.rect_filled(rect, radius, WELL);
+                    painter.rect_filled(image, CornerRadius::ZERO, WELL);
                 }
             }
-            let stroke = if selected {
-                Stroke::new(2.0, ACCENT)
-            } else {
-                Stroke::new(1.0, BORDER_STRONG.lerp_to_gamma(ACCENT, 0.6 * t))
-            };
-            painter.rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(image, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+            widgets::paint_text(
+                ui,
+                pos2(image.max.x + 12.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                &name,
+                if selected { semibold(12.0) } else { regular(12.0) },
+                if selected { TEXT } else { MUTED },
+                (rect.max.x - image.max.x - 50.0).max(20.0),
+            );
             if selected {
-                let badge = Rect::from_center_size(pos2(rect.max.x - 13.0, rect.min.y + 13.0), vec2(18.0, 18.0));
-                painter.circle_filled(badge.center(), 9.0, ACCENT);
-                crate::icons::paint(painter, badge.shrink(4.0), Icon::Check, crate::theme::on_color(ACCENT));
+                let check = Rect::from_center_size(pos2(rect.max.x - 18.0, rect.center().y), vec2(14.0, 14.0));
+                crate::icons::paint(ui.painter(), check, Icon::Check, ACCENT);
             }
             if r.on_hover_text(&name).clicked() {
                 *value = path.clone();
@@ -392,7 +386,7 @@ fn image_field(ui: &mut Ui, gallery: &mut crate::gallery::Gallery, label: &str, 
         let path = value.trim().to_string();
         let thumb = (!path.is_empty()).then(|| gallery.thumb(ui.ctx(), &path, fit));
         let painter = ui.painter();
-        let radius = CornerRadius::same(8);
+        let radius = CornerRadius::same(crate::theme::RADIUS);
         painter.rect(rect, radius, WELL, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
         let missing = matches!(thumb, Some(crate::gallery::Thumb::Failed));
         match &thumb {
@@ -877,8 +871,7 @@ fn preview_image(ui: &mut Ui, preview: Option<&egui::TextureHandle>, max_width: 
     let width = ui.available_width().min(max_width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
     let painter = ui.painter();
-    let radius = CornerRadius::same(8);
-    crate::theme::paint_shadow(painter, rect, radius, 6, 22, Color32::from_black_alpha(150));
+    let radius = CornerRadius::same(crate::theme::RADIUS);
     match preview {
         Some(texture) => widgets::paint_image_rounded(painter, rect, texture.id(), radius),
         None => {
