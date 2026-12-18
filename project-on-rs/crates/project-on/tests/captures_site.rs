@@ -115,7 +115,9 @@ fn site_screenshots() {
     ready(&mut h);
     shot(&mut h, &out, "pc3-predications");
 
-    for (page, name) in [(Page::Playlist, "pc3-playlist"), (Page::Designs, "pc3-designs"), (Page::Settings, "pc3-reglages")] {
+    for (page, name) in
+        [(Page::Playlist, "pc3-playlist"), (Page::Designs, "pc3-designs"), (Page::Settings, "pc3-reglages")]
+    {
         h.state_mut().app().page = page;
         shot(&mut h, &out, name);
     }
