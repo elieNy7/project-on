@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use po_design::graphics::SubtitleStyle;
 use po_design::{Animation, Rgba, SlideSource};
 use po_layout::graphics::{layout_subtitle_with_reference, test_pattern};
-use po_layout::{DisplayList, Fonts, Item, Slide, layout_stage};
+use po_layout::{DisplayList, Fonts, Item, Slide};
 use po_render::Renderer;
 use tokio::sync::{oneshot, watch};
 
@@ -26,17 +26,11 @@ use crate::screens::{PRESETS, Registry, ScreenInfo, ScreenKind};
 
 /// Tout ce qui, en plus du slide au direct, décide de ce que montrent les écrans. Les sorties Web,
 /// NDI et HDMI ne montrent que les **sous-titres** (demande du 18 décembre 2026 : plus d'écran de
-/// salle, de bandeau ni de lower third) ; le retour de scène reste pour les chanteurs.
+/// salle, de bandeau, de lower third ni de retour de scène).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Context {
-    /// Le slide suivant (retour de scène).
-    pub next: Option<Slide>,
     /// Le texte est masqué : les sous-titres disparaissent.
     pub hidden: bool,
-    /// L'heure affichée sur le retour de scène (« 10:42 »).
-    pub clock: String,
-    /// Le déroulé du culte, pour le retour de scène (« Prédication · 12:00 restantes »).
-    pub status: String,
     /// Le sous-titre affiché ; `None` : sous-titres masqués.
     pub subtitle: Option<(SubtitleStyle, String)>,
 }
@@ -116,7 +110,6 @@ impl Program {
             && a.hidden == b.hidden
             && match kind {
                 ScreenKind::Subtitles => a.subtitle == b.subtitle,
-                ScreenKind::Stage => a.next == b.next && a.clock == b.clock && a.status == b.status,
             }
     }
 }
@@ -323,9 +316,6 @@ impl Hub {
                 }
                 list
             }
-            ScreenKind::Stage => {
-                layout_stage(&mut fonts, &program.slide, c.next.as_ref(), &c.clock, &c.status, c.hidden, width, height)
-            }
         };
         (list, next)
     }
@@ -379,8 +369,7 @@ impl Hub {
         let (mut list, next) = self.layout_at(program, kind, width, height, Instant::now());
         self.share_images(&mut list.backdrop);
         self.share_images(&mut list.items);
-        // Les sous-titres et le retour de scène changent sans transition ; masqués, les sous-titres
-        // ne sont pas envoyés, et le retour de scène montre le texte même masqué.
+        // Les sous-titres changent sans transition ; masqués, ils ne sont pas envoyés.
         let (animation, hidden): (Option<Animation>, bool) = (None, false);
         let transparent = kind.transparent();
         let text =

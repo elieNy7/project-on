@@ -6,56 +6,40 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Ce qu'un écran montre. Le genre se déduit du nom de l'écran (`/ecran/retour`) : n'importe quel
-/// autre nom (`/ecran/hall`, les anciens `/ecran/salle` et `/ecran/diffusion`) montre les sous-titres.
+/// Ce qu'un écran montre : les sous-titres, quel que soit son nom (`/ecran/hall`, les anciens
+/// `/ecran/salle`, `/ecran/diffusion` et `/ecran/retour`). Un seul genre depuis le 18 décembre 2026.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenKind {
     /// Les sous-titres : le texte du direct, sur fond transparent (téléviseurs, OBS, vMix,
     /// Pgraphics). Les anciennes adresses de la salle et de la diffusion y mènent.
     Subtitles,
-    /// Le retour de scène : le slide au direct, le suivant, l'heure et le déroulé.
-    Stage,
 }
 
 /// Les écrans proposés : nom dans l'adresse, genre, titre, usage.
-pub const PRESETS: [(&str, ScreenKind, &str, &str); 2] = [
-    (
-        "sous-titres",
-        ScreenKind::Subtitles,
-        "Sous-titres",
-        "Le texte du direct en sous-titres, sur fond transparent (OBS, vMix, Pgraphics). Sur un téléviseur : ajouter ?fond=noir à l'adresse.",
-    ),
-    (
-        "retour",
-        ScreenKind::Stage,
-        "Retour scène",
-        "Pour les chanteurs et le prédicateur : le slide au direct, le suivant, l'heure, le déroulé.",
-    ),
-];
+pub const PRESETS: [(&str, ScreenKind, &str, &str); 1] = [(
+    "sous-titres",
+    ScreenKind::Subtitles,
+    "Sous-titres",
+    "Le texte du direct en sous-titres, sur fond transparent (OBS, vMix, Pgraphics). Sur un téléviseur : ajouter ?fond=noir à l'adresse.",
+)];
 
 impl ScreenKind {
-    /// Le genre d'un écran d'après son nom : le retour de scène, sinon les sous-titres (les
-    /// adresses de la salle, de la diffusion et `/obs` de la 2.8 comprises).
-    pub fn of(name: &str) -> ScreenKind {
-        let name = name.trim().to_lowercase();
-        match name.as_str() {
-            "retour" | "scene" | "scène" | "stage" | "retour-scene" | "confidence" => ScreenKind::Stage,
-            _ => ScreenKind::Subtitles,
-        }
+    /// Le genre d'un écran d'après son nom : toujours les sous-titres (les anciennes adresses de la
+    /// salle, de la diffusion, du retour de scène et `/obs` de la 2.8 comprises).
+    pub fn of(_name: &str) -> ScreenKind {
+        ScreenKind::Subtitles
     }
 
     /// Le nom court (celui des adresses et du protocole).
     pub fn slug(self) -> &'static str {
         match self {
             ScreenKind::Subtitles => "sous-titres",
-            ScreenKind::Stage => "retour",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             ScreenKind::Subtitles => "Sous-titres",
-            ScreenKind::Stage => "Retour scène",
         }
     }
 
@@ -204,13 +188,13 @@ mod tests {
         assert_eq!(ScreenKind::of("obs"), ScreenKind::Subtitles);
         assert_eq!(ScreenKind::of("salle"), ScreenKind::Subtitles);
         assert_eq!(ScreenKind::of("sous-titres"), ScreenKind::Subtitles);
-        assert_eq!(ScreenKind::of("retour"), ScreenKind::Stage);
+        assert_eq!(ScreenKind::of("retour"), ScreenKind::Subtitles);
         assert_eq!(ScreenKind::of("hall"), ScreenKind::Subtitles);
         for (name, kind, _, _) in PRESETS {
             assert_eq!(ScreenKind::of(name), kind);
             assert_eq!(kind.slug(), name);
         }
-        assert!(ScreenKind::Subtitles.transparent() && !ScreenKind::Stage.transparent());
+        assert!(ScreenKind::Subtitles.transparent());
     }
 
     #[test]

@@ -79,7 +79,7 @@ async fn get(addr: SocketAddr, path: &str, cookie: Option<&str>) -> String {
 }
 
 fn context() -> Context {
-    Context { clock: "10:42".into(), ..Context::default() }
+    Context::default()
 }
 
 /// Le contexte avec un sous-titre affiché.
@@ -152,19 +152,13 @@ async fn screens_receive_the_live_slide_at_their_own_size_and_after_reconnecting
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_kind_of_screen_gets_its_own_image() {
+async fn every_screen_shows_the_subtitles() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    let next = Slide::new("Et la vie éternelle.", "Jean 3:17", SlideSource::Bible);
-    let context = Context {
-        next: Some(next),
-        status: "Lecture · 4:00 restantes".into(),
-        ..subtitled("Car Dieu a tant aimé le monde")
-    };
-    hub.update(Some(scripture()), context);
+    hub.update(Some(scripture()), subtitled("Car Dieu a tant aimé le monde"));
 
-    // La salle, la diffusion et les sous-titres : les mêmes sous-titres, sur fond transparent.
-    for name in ["salle", "diffusion", "sous-titres"] {
+    // Les anciennes adresses (salle, diffusion, retour) : les mêmes sous-titres, sur fond transparent.
+    for name in ["salle", "diffusion", "retour", "sous-titres"] {
         let (mut screen, hello) = open(server.addr, name, 1920, 1080).await;
         assert!(matches!(hello, ServerMessage::Hello { transparent: true, ref kind, .. } if kind == "sous-titres"));
         let subs = next_frame(&mut screen).await;
@@ -172,46 +166,26 @@ async fn each_kind_of_screen_gets_its_own_image() {
         assert!(subs.list.text_lines().any(|l| l.text.contains("Dieu")), "{name}");
         assert!(subs.list.text_lines().any(|l| l.text == "Jean 3:16"), "{name} : la référence sous le texte");
     }
-    let (mut stage, hello) = open(server.addr, "retour", 1920, 1080).await;
-    assert!(matches!(hello, ServerMessage::Hello { transparent: false, ref kind, .. } if kind == "retour"));
-    let stage_frame = next_frame(&mut stage).await;
-    let texts: Vec<String> = stage_frame.list.text_lines().map(|l| l.text.clone()).collect();
-    let joined = texts.join(" | ");
-    assert!(joined.contains("10:42") && joined.contains("SUIVANT") && joined.contains("Jean 3:17"), "{joined}");
-    assert!(joined.contains("Lecture · 4:00 restantes"));
-    assert_eq!(stage_frame.animation, None, "le retour de scène change sans transition");
     drop(server);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hidden_text_and_the_clock_reach_only_the_screens_concerned() {
+async fn hidden_text_hides_the_subtitles() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let words = "Car Dieu a tant aimé le monde";
     let seq = hub.update(Some(scripture()), subtitled(words));
     let (mut subtitles, _) = open(server.addr, "sous-titres", 1280, 720).await;
-    let (mut stage, _) = open(server.addr, "retour", 1280, 720).await;
     assert!(next_frame(&mut subtitles).await.list.text_lines().any(|l| l.text.contains("Dieu")));
-    next_frame(&mut stage).await;
-
-    // L'heure change : seul le retour de scène reçoit une image, sans transition (même `seq`).
-    hub.update(None, Context { clock: "10:43".into(), ..subtitled(words) });
-    let frame = next_frame(&mut stage).await;
-    assert_eq!(frame.seq, seq);
-    assert!(frame.list.text_lines().any(|l| l.text == "10:43"));
-    assert!(quiet(&mut subtitles, Duration::from_millis(400)).await, "les sous-titres n'ont rien reçu");
 
     // La même mise à jour deux fois : rien n'est renvoyé.
-    hub.update(None, Context { clock: "10:43".into(), ..subtitled(words) });
-    assert!(quiet(&mut stage, Duration::from_millis(300)).await);
+    hub.update(None, subtitled(words));
+    assert!(quiet(&mut subtitles, Duration::from_millis(300)).await);
 
-    // Texte masqué : les sous-titres disparaissent ; le retour de scène le montre, avec un bandeau.
-    hub.update(None, Context { clock: "10:43".into(), hidden: true, ..subtitled(words) });
+    // Texte masqué : les sous-titres disparaissent, sans nouveau slide.
+    hub.update(None, Context { hidden: true, ..subtitled(words) });
     let frame = next_frame(&mut subtitles).await;
-    assert!(frame.list.items.is_empty() && frame.seq == seq);
-    let frame = next_frame(&mut stage).await;
-    assert!(!frame.hidden);
-    assert!(frame.list.text_lines().any(|l| l.text == "TEXTE MASQUÉ"));
+    assert!(frame.list.items.is_empty() && frame.seq == seq && !frame.hidden, "vides, sans voile");
     drop(server);
 }
 
@@ -297,11 +271,11 @@ async fn the_2x_addresses_still_work() {
     assert_eq!(body["source"], "bible");
     assert_eq!(body["hidden"], false);
 
-    // Les pages : les sous-titres sont transparents (anciennes adresses comprises), le retour de
-    // scène non ; l'accueil liste les deux écrans.
+    // Les pages : les sous-titres sont transparents (anciennes adresses comprises) ; l'accueil
+    // liste l'écran.
     assert!(get(addr, "/ecran/sous-titres", None).await.contains("<body class=\"transparent\">"));
     assert!(get(addr, "/ecran/diffusion", None).await.contains("<body class=\"transparent\">"));
-    assert!(get(addr, "/ecran/retour", None).await.contains("<body class=\"\">"));
+    assert!(get(addr, "/ecran/retour", None).await.contains("<body class=\"transparent\">"));
     let js = get(addr, "/ecran.js", None).await;
     assert!(js.contains(&format!("const PROTOCOL = {PROTOCOL_VERSION};")));
     let index = get(addr, "/", None).await;
@@ -450,7 +424,7 @@ async fn a_hidden_window_gets_a_16_9_layout_instead_of_a_tiny_one() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     hub.publish(scripture());
-    let (mut socket, _) = open(server.addr, "retour", 0, 0).await;
+    let (mut socket, _) = open(server.addr, "sous-titres", 0, 0).await;
     let frame = next_frame(&mut socket).await;
     assert_eq!((frame.list.width, frame.list.height), (1920.0, 1080.0));
 }

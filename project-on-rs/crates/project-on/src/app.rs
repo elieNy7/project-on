@@ -1257,11 +1257,10 @@ impl App {
                     }
                     ui.close();
                 }
-                // Une sortie HDMI sur cet écran (vers un mélangeur vidéo) : les sous-titres, ou le
-                // retour de scène.
+                // Une sortie HDMI sur cet écran (vers un mélangeur vidéo) : les sous-titres.
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    for kind in [po_web::ScreenKind::Subtitles, po_web::ScreenKind::Stage] {
+                    for kind in [po_web::ScreenKind::Subtitles] {
                         let on = current == Some(Some(kind));
                         if ui.add(egui::Button::selectable(on, RichText::new(kind.label()).size(11.5))).clicked() {
                             self.toggle_output(screen.clone(), kind);
@@ -2351,16 +2350,9 @@ impl App {
             self.subtitles_backwards = false;
         }
         let subtitle = self.subtitles.current().map(|t| (self.subtitle_style(), t.to_string()));
-        let next = self.live.as_ref().and_then(|l| l.program.slide_at(l.program.current() + 1));
         // Les sorties Web, NDI et HDMI ne montrent que les sous-titres (avec leurs réglages de
-        // Réglages → Habillage) ; masqués avec le texte (B), et le retour de scène.
-        let context = po_web::Context {
-            next,
-            hidden: self.live_stage.hidden(),
-            clock: chrono_now(),
-            status: self.service_line(),
-            subtitle,
-        };
+        // Réglages → Habillage), masqués avec le texte (B).
+        let context = po_web::Context { hidden: self.live_stage.hidden(), subtitle };
         self.hub.update(self.taken.take(), context);
         // OBS passe à la scène du direct, ou à celle du texte masqué.
         self.obs.notify_live(self.live.is_some(), self.live_stage.hidden());
@@ -2379,18 +2371,6 @@ impl App {
     /// Le style des sous-titres au direct : le design choisi, avec les réglages de l'habillage.
     pub fn subtitle_style(&self) -> po_design::graphics::SubtitleStyle {
         self.tunings.subtitles.apply_subtitles(&self.subtitles.style)
-    }
-
-    /// Le déroulé en une ligne, pour le retour de scène : « Prédication · 12:00 restantes ».
-    fn service_line(&self) -> String {
-        let now = service::now_seconds();
-        let base = service::parse_start_time(&self.playlist.start_time).map(|(h, m)| f64::from(h * 3600 + m * 60));
-        let Some(s) = self.tracker.status(now, base) else { return String::new() };
-        if s.remaining >= 0.0 {
-            format!("{} · {} restantes", s.name, service::format_duration(s.remaining))
-        } else {
-            format!("{} · {} de dépassement", s.name, service::format_duration(-s.remaining))
-        }
     }
 
     fn library(&mut self, ui: &mut Ui) {

@@ -1,9 +1,9 @@
 //! La projection Web de Project-On : un serveur local qui envoie à chaque écran (navigateur, OBS,
-//! téléviseur, tablette du chantre…) ce qu'il doit afficher.
+//! téléviseur, tablette…) ce qu'il doit afficher.
 //!
-//! - **Deux écrans** : les sous-titres (le texte du direct sur fond transparent, pour OBS, vMix,
-//!   Pgraphics ou un téléviseur ; les adresses de la salle, de la diffusion et `/obs` y mènent) et
-//!   le retour de scène (slide au direct, suivant, heure, déroulé).
+//! - **Les sous-titres seulement** : le texte du direct sur fond transparent, pour OBS, vMix,
+//!   Pgraphics ou un téléviseur ; les adresses de la salle, de la diffusion, du retour de scène et
+//!   `/obs` y mènent.
 //! - **Lecture seule** : un écran reçoit des images, il ne peut rien piloter (comme le serveur local
 //!   de Pgraphics, ADR-0002). Les seuls messages acceptés d'un client sont sa taille, un accusé de
 //!   réception et la réponse au ping.

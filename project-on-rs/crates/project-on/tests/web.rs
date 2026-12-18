@@ -73,7 +73,7 @@ fn get(app: &App, path: &str) -> String {
 }
 
 #[test]
-fn the_live_reaches_the_web_screens_with_the_next_slide_and_the_hidden_text() {
+fn the_live_reaches_the_web_screens_as_subtitles_with_the_hidden_text() {
     let mut h = harness();
     h.get_by_label("Bible").click();
     h.run_ok();
@@ -87,22 +87,20 @@ fn the_live_reaches_the_web_screens_with_the_next_slide_and_the_hidden_text() {
     h.ctx.memory_mut(|m| m.stop_text_input());
     until(&mut h, |a| a.web.as_ref().unwrap().hub.program().seq == 1);
 
-    // Le slide au direct et le suivant (pour le retour de scène).
+    // Le slide au direct, en sous-titres.
     let app = h.state_mut().app();
     let program = app.web.as_ref().unwrap().hub.program();
     assert!(program.slide.reference.starts_with("Jean 3:16"), "{}", program.slide.reference);
-    assert!(program.context.next.as_ref().unwrap().reference.starts_with("Jean 3:17"));
-    assert!(!program.context.clock.is_empty() || cfg!(not(windows)));
+    assert!(program.context.subtitle.is_some(), "les sous-titres suivent le direct");
     // L'adresse de la 2.8 donne le même slide.
     let json = get(app, "/slide.json");
     assert!(json.contains("\"reference\":\"Jean 3:16"), "{json}");
 
-    // Slide suivant : nouveau numéro, nouveau « suivant ».
+    // Slide suivant : nouveau numéro.
     h.key_press(Key::PageDown);
     until(&mut h, |a| a.web.as_ref().unwrap().hub.program().seq == 2);
     let program = h.state_mut().app().web.as_ref().unwrap().hub.program();
     assert!(program.slide.reference.starts_with("Jean 3:17"));
-    assert!(program.context.next.as_ref().unwrap().reference.starts_with("Jean 3:18"));
 
     // Texte masqué : les écrans le savent, sans nouveau slide.
     h.state_mut().app().toggle_hidden();
@@ -118,8 +116,8 @@ fn the_web_button_lists_the_screen_addresses() {
     h.run_ok();
     h.get_by_label_contains("ADRESSES SUR CE POSTE");
     h.get_by_label("Aucun écran ouvert.");
-    // Deux écrans : les sous-titres (seul habillage des sorties) et le retour de scène.
-    for screen in ["sous-titres", "retour"] {
+    // Un seul écran : les sous-titres (seul habillage des sorties).
+    for screen in ["sous-titres"] {
         h.get_by_label(&format!("http://127.0.0.1:{port}/ecran/{screen}"));
     }
     h.get_by_label_contains("Ouvrir aux appareils du réseau");

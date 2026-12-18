@@ -514,10 +514,7 @@ fn servir(db_path: &Path, port: u16) -> Result<()> {
     for i in 0..usize::MAX {
         let look = SubtitleLook::ALL[i % SubtitleLook::ALL.len()];
         let context = po_web::Context {
-            next: Some(slide(i + 1)),
             hidden: i % 7 == 6,
-            clock: format!("10:{:02}", i % 60),
-            status: format!("Prédication · {}:00 restantes", 30 - i % 30),
             subtitle: Some((SubtitleStyle::new(look), paragraphs[i % paragraphs.len()].clone())),
         };
         hub.update(Some(slide(i)), context);
@@ -619,24 +616,14 @@ fn capture_web(db_path: &Path, out_dir: &Path) -> Result<()> {
     let mut fonts = project_on::worker::fonts_from(&fonts_dir());
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
     let slide = Slide::new(paragraphs[2].clone(), "La Foi · §12", SlideSource::Sermon);
-    let next = Slide::new(paragraphs[3].clone(), "La Foi · §13", SlideSource::Sermon);
     let subtitle = po_design::graphics::SubtitleStyle::new(po_design::graphics::SubtitleLook::Translucent);
-    hub.update(
-        Some(slide),
-        po_web::Context {
-            next: Some(next),
-            hidden: false,
-            clock: "10:42".into(),
-            status: "Prédication · 32:15 restantes".into(),
-            subtitle: Some((subtitle, paragraphs[2].clone())),
-        },
-    );
+    hub.update(Some(slide), po_web::Context { hidden: false, subtitle: Some((subtitle, paragraphs[2].clone())) });
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);
-    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, h + 2 * gap).ok_or("taille")?;
+    let mut sheet = tiny_skia::Pixmap::new(w + 2 * gap, h + 2 * gap).ok_or("taille")?;
     sheet.fill(tiny_skia::Color::from_rgba8(11, 18, 23, 255));
     let mut renderer = Renderer::new();
-    let kinds = [ScreenKind::Subtitles, ScreenKind::Stage];
+    let kinds = [ScreenKind::Subtitles];
     for (i, kind) in kinds.into_iter().enumerate() {
         let list = hub.layout(&program, kind, 1920.0, 1080.0);
         let image = renderer.render(&mut fonts, &list, w, h)?;
@@ -977,29 +964,23 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     harness.state_mut().app().page = Page::Media;
     save(&mut harness, "medias")?;
 
-    // Les écrans Web : les sous-titres (transparents) et le retour de scène.
+    // L'écran Web : les sous-titres (transparents).
     let mut fonts = project_on::worker::fonts_from(&fonts_dir());
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
-    // Jean 3:16 au direct, 3:17 en suivant (le programme du chapitre commence au verset 1).
+    // Jean 3:16 au direct (le programme du chapitre commence au verset 1).
     let text = |i: usize| bible.get(i).map_or_else(String::new, |e| e.text.clone());
     let reference = |i: usize| bible.get(i).map_or_else(String::new, |e| e.reference.clone());
     let subtitle = po_design::graphics::SubtitleStyle::new(po_design::graphics::SubtitleLook::BoxPerLine);
     hub.update(
         Some(Slide::new(text(15), reference(15), SlideSource::Bible)),
-        po_web::Context {
-            next: Some(Slide::new(text(16), reference(16), SlideSource::Bible)),
-            hidden: false,
-            clock: "10:42".into(),
-            status: "Lecture · 4:15 restantes".into(),
-            subtitle: Some((subtitle, text(15))),
-        },
+        po_web::Context { hidden: false, subtitle: Some((subtitle, text(15))) },
     );
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);
-    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, h + 2 * gap).ok_or("taille")?;
+    let mut sheet = tiny_skia::Pixmap::new(w + 2 * gap, h + 2 * gap).ok_or("taille")?;
     sheet.fill(tiny_skia::Color::from_rgba8(11, 18, 23, 255));
     let mut renderer = Renderer::new();
-    let kinds = [po_web::ScreenKind::Subtitles, po_web::ScreenKind::Stage];
+    let kinds = [po_web::ScreenKind::Subtitles];
     for (i, kind) in kinds.into_iter().enumerate() {
         let list = hub.layout(&program, kind, 1920.0, 1080.0);
         let image = renderer.render(&mut fonts, &list, w, h)?;

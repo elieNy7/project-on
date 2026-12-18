@@ -1,6 +1,6 @@
 //! Les sorties de diffusion rendues par Project-On : la source **NDI** « Project-On Diffusion »
 //! (les sous-titres, avec transparence) et les sorties **HDMI** (une fenêtre plein écran sur un
-//! écran branché au mélangeur : les sous-titres sur une couleur de clé, ou le retour de scène).
+//! écran branché au mélangeur : les sous-titres sur une couleur de clé).
 //! Elles montrent ce que montrent les écrans Web du même genre (`po_web::Hub`), avec le même moteur
 //! de rendu. Le rendu se fait dans un fil à part, seulement quand l'image change.
 
@@ -196,19 +196,16 @@ mod tests {
         let ctx = egui::Context::default();
         let mut outputs = Outputs::start(hub, || {});
         outputs.want(Wanted {
-            hdmi: vec![(ScreenKind::Subtitles, (320, 180)), (ScreenKind::Stage, (320, 180))],
+            hdmi: vec![(ScreenKind::Subtitles, (320, 180))],
             key: Some(Rgba::rgb(255, 0, 255)),
             ..Wanted::default()
         });
         let start = Instant::now();
-        while (outputs.texture(ScreenKind::Subtitles).is_none() || outputs.texture(ScreenKind::Stage).is_none())
-            && start.elapsed() < Duration::from_secs(10)
-        {
+        while outputs.texture(ScreenKind::Subtitles).is_none() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(20));
             outputs.upload(&ctx);
         }
         assert_eq!(outputs.texture(ScreenKind::Subtitles).unwrap().size(), [320, 180]);
-        assert!(outputs.texture(ScreenKind::Stage).is_some());
         assert_eq!(outputs.ndi_status(), None, "NDI arrêtée tant qu'on ne la demande pas");
     }
 }

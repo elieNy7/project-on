@@ -168,7 +168,7 @@ pub struct Projector {
     /// Quand la fenêtre a été montrée la première fois (pour le rappel).
     shown_at: Option<f64>,
     /// Ce que montre l'écran : `None`, la salle (le Direct) ; sinon une sortie HDMI (les
-    /// sous-titres sur la couleur de clé, ou le retour de scène).
+    /// sous-titres sur la couleur de clé).
     pub kind: Option<ScreenKind>,
     /// Quand la fermeture a été demandée (le fondu au noir est en cours).
     closing_at: Option<f64>,
