@@ -1275,6 +1275,10 @@ fn tuning_ui(
                                 // La boîte et la couleur de référence de la nouvelle apparence ; la
                                 // police, la taille et la place restent.
                                 let fresh = Tuning::of_subtitles(&SubtitleStyle::new(look));
+                                // Texte foncé sur boîte claire (ou l'inverse) : sa couleur suit.
+                                if t.look.dark_text() != look.dark_text() {
+                                    t.color = fresh.color;
+                                }
                                 t.look = look;
                                 t.background = fresh.background;
                                 t.second_color = fresh.second_color;

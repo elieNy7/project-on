@@ -237,9 +237,13 @@ pub fn subtitle_chunks(_fonts: &mut Fonts, text: &str, style: &SubtitleStyle) ->
 /// suivent le texte, pour qu'un grand sous-titre garde une boîte aussi aérée qu'un petit.
 fn subtitle_pad(look: SubtitleLook, size: f32) -> (f32, f32) {
     match look {
-        SubtitleLook::Translucent => (0.8 * size, 0.38 * size),
-        SubtitleLook::BoxPerLine => (0.36 * size, 0.12 * size),
+        SubtitleLook::Translucent | SubtitleLook::Light => (0.8 * size, 0.38 * size),
+        SubtitleLook::BoxPerLine | SubtitleLook::Highlight => (0.36 * size, 0.12 * size),
         SubtitleLook::Bar => (0.0, 0.42 * size),
+        SubtitleLook::Cinema => (0.0, 0.2 * size),
+        SubtitleLook::SideBar => (0.75 * size, 0.36 * size),
+        SubtitleLook::Pill => (1.0 * size, 0.32 * size),
+        SubtitleLook::Glass => (0.85 * size, 0.4 * size),
         SubtitleLook::Transparent | SubtitleLook::Outline => (0.0, 0.0),
     }
 }
@@ -257,10 +261,19 @@ fn reference_gap(style: &SubtitleStyle, size: f32) -> f32 {
     if subtitle_rule(style) { 0.6 * size } else { 0.3 * size }
 }
 
-/// Un filet court entre le texte et la référence (la bande pleine largeur a le sien en haut ; les
-/// boîtes par ligne n'en ont pas).
+/// Un filet court entre le texte et la référence (la bande pleine largeur l'a en haut, le filet
+/// latéral sur le côté ; les boîtes par ligne n'en ont pas).
 fn subtitle_rule(style: &SubtitleStyle) -> bool {
-    style.accent.is_some() && !matches!(style.look, SubtitleLook::Bar | SubtitleLook::BoxPerLine)
+    style.accent.is_some()
+        && !matches!(
+            style.look,
+            SubtitleLook::Bar | SubtitleLook::BoxPerLine | SubtitleLook::Highlight | SubtitleLook::SideBar
+        )
+}
+
+/// Une boîte derrière chaque ligne (et la référence), plutôt qu'une seule autour du bloc.
+fn per_line(look: SubtitleLook) -> bool {
+    matches!(look, SubtitleLook::BoxPerLine | SubtitleLook::Highlight)
 }
 
 /// [`layout_subtitle`], avec la **référence** du slide (« Jean 3:16 », « 47-0412 · E-12 ») en
@@ -282,7 +295,7 @@ pub fn layout_subtitle_with_reference(
         return graphic;
     }
     let reference = po_text::py::strip(reference).to_string();
-    let boxes = style.look == SubtitleLook::BoxPerLine;
+    let boxes = per_line(style.look);
     let k = height / 1080.0;
     let ref_scale = style.reference_scale.clamp(0.3, 1.0);
     let (family, mut size, spacing) = scaled_font(fonts, &style.font, k);
@@ -358,14 +371,94 @@ pub fn layout_subtitle_with_reference(
     let widest = widths.iter().copied().fold(ref_w, f32::max);
     graphic.rect = if style.look == SubtitleLook::Bar {
         [0.0, top, width, block_h]
+    } else if style.look == SubtitleLook::Cinema {
+        // Le dégradé déborde du texte et rejoint le bord de l'image (en haut ou en bas).
+        let fade = 1.6 * size;
+        match style.position {
+            BandPosition::Bottom => [0.0, top - fade, width, height - (top - fade)],
+            BandPosition::Top => [0.0, 0.0, width, top + block_h + fade],
+            BandPosition::Center => [0.0, top - fade, width, block_h + 2.0 * fade],
+        }
     } else {
         [box_x(widest), top, widest + 2.0 * pad_x, block_h]
     };
     match style.look {
-        SubtitleLook::Translucent => {
+        SubtitleLook::Translucent | SubtitleLook::Light => {
             let [x, y, w, h] = graphic.rect;
             let radius = (0.24 * size).max(4.0 * k);
             graphic.backing.push(Item::Rect { x, y, w, h, radius, color: style.box_color });
+        }
+        SubtitleLook::Pill => {
+            // Des bouts tout ronds à la hauteur d'une ligne (un bloc de plusieurs lignes garde des
+            // coins très arrondis, sans devenir un ovale).
+            let [x, y, w, h] = graphic.rect;
+            let radius = ((m.height as f32 + 2.0 * pad_y) / 2.0).min(h / 2.0);
+            graphic.backing.push(Item::Rect { x, y, w, h, radius, color: style.box_color });
+        }
+        SubtitleLook::SideBar => {
+            let [x, y, w, h] = graphic.rect;
+            let radius = (0.05 * size).max(2.0 * k);
+            graphic.backing.push(Item::Rect { x, y, w, h, radius, color: style.box_color });
+            if let Some(color) = style.accent {
+                // Le filet du côté du texte (à gauche, sauf aligné à droite).
+                let t = (0.1 * size).max(3.0 * k).round();
+                let ax = if style.align == Align::Right { x + w - t } else { x };
+                graphic.backing.push(Item::Rect { x: ax, y, w: t, h, radius: 0.0, color });
+            }
+        }
+        SubtitleLook::Glass => {
+            let [x, y, w, h] = graphic.rect;
+            let radius = (0.3 * size).max(6.0 * k);
+            graphic.backing.push(Item::Rect { x, y, w, h, radius, color: style.box_color });
+            // Le reflet : un voile blanc qui s'efface vers le bas, et un liseré clair en haut,
+            // tous deux dans la partie droite du bord (hors des coins arrondis).
+            let (sx, sw) = (x + radius, (w - 2.0 * radius).max(0.0));
+            let sheen = Item::LinearGradient {
+                x: sx,
+                y,
+                w: sw,
+                h: h * 0.55,
+                from: [sx, y],
+                to: [sx, y + h * 0.55],
+                stops: vec![
+                    Stop { at: 0.0, color: Rgba::new(255, 255, 255, 34) },
+                    Stop { at: 1.0, color: Rgba::new(255, 255, 255, 0) },
+                ],
+            };
+            graphic.backing.push(sheen);
+            let t = (1.5 * k).max(1.0).round();
+            graphic.backing.push(Item::Rect {
+                x: sx,
+                y,
+                w: sw,
+                h: t,
+                radius: 0.0,
+                color: Rgba::new(255, 255, 255, 80),
+            });
+        }
+        SubtitleLook::Cinema => {
+            let [x, y, w, h] = graphic.rect;
+            let clear = style.box_color.with_alpha(0.0);
+            let half = style.box_color.with_alpha(style.box_color.alpha() * 0.55);
+            let stops = match style.position {
+                BandPosition::Bottom => vec![
+                    Stop { at: 0.0, color: clear },
+                    Stop { at: 0.45, color: half },
+                    Stop { at: 1.0, color: style.box_color },
+                ],
+                BandPosition::Top => vec![
+                    Stop { at: 0.0, color: style.box_color },
+                    Stop { at: 0.55, color: half },
+                    Stop { at: 1.0, color: clear },
+                ],
+                BandPosition::Center => vec![
+                    Stop { at: 0.0, color: clear },
+                    Stop { at: 0.3, color: style.box_color },
+                    Stop { at: 0.7, color: style.box_color },
+                    Stop { at: 1.0, color: clear },
+                ],
+            };
+            graphic.backing.push(Item::LinearGradient { x, y, w, h, from: [x, y], to: [x, y + h], stops });
         }
         SubtitleLook::Bar => {
             let [x, y, w, h] = graphic.rect;
@@ -375,8 +468,12 @@ pub fn layout_subtitle_with_reference(
                 graphic.backing.push(Item::Rect { x, y, w, h: t, radius: 0.0, color });
             }
         }
-        SubtitleLook::BoxPerLine => {
-            let radius = (0.1 * size).max(3.0 * k);
+        SubtitleLook::BoxPerLine | SubtitleLook::Highlight => {
+            let radius = if style.look == SubtitleLook::Highlight {
+                (0.05 * size).max(2.0 * k)
+            } else {
+                (0.1 * size).max(3.0 * k)
+            };
             for (i, w) in widths.iter().enumerate() {
                 let y = top + i as f32 * step + (step - m.height as f32).min(0.0);
                 graphic.backing.push(Item::Rect {
@@ -700,6 +797,43 @@ mod tests {
     }
 
     #[test]
+    fn the_new_subtitle_designs_draw_their_shapes() {
+        let mut fonts = fonts();
+        let text = "Que ton règne vienne, que ta volonté soit faite sur la terre comme au ciel.";
+        let mut lay = |look: SubtitleLook| layout_subtitle(&mut fonts, text, &SubtitleStyle::new(look), 1920.0, 1080.0);
+        // Fondu cinéma : un dégradé de toute la largeur qui rejoint le bas de l'image.
+        let cinema = lay(SubtitleLook::Cinema);
+        assert!(matches!(cinema.backing[..], [Item::LinearGradient { .. }]));
+        assert_eq!((cinema.rect[0], cinema.rect[2]), (0.0, 1920.0));
+        assert!((cinema.rect[1] + cinema.rect[3] - 1080.0).abs() < 0.5, "jusqu'au bord : {:?}", cinema.rect);
+        assert!(cinema.rect[1] < cinema.lines[0].0.baseline - cinema.lines[0].0.size, "le fondu commence au-dessus");
+        // Filet latéral : la boîte et le filet à gauche, sur toute sa hauteur.
+        let side = lay(SubtitleLook::SideBar);
+        let Item::Rect { x, h, w, .. } = side.backing[1] else { panic!("un filet") };
+        assert_eq!((x, h), (side.rect[0], side.rect[3]));
+        assert!(w < 12.0);
+        // Capsule : des bouts ronds.
+        let pill = lay(SubtitleLook::Pill);
+        let Item::Rect { radius, .. } = pill.backing[0] else { panic!("une boîte") };
+        assert!(radius > 30.0, "{radius}");
+        // Clair et surligneur : texte foncé sur boîte claire ou dorée.
+        let light = lay(SubtitleLook::Light);
+        assert!(light.lines[0].0.color.0[0] < 60 && !light.backing.is_empty());
+        let marker = lay(SubtitleLook::Highlight);
+        assert_eq!(marker.backing.len(), marker.lines.len(), "une boîte par ligne");
+        assert!(marker.lines[0].0.color.0[0] < 60);
+        // Verre fumé : la boîte, le voile et le liseré.
+        let glass = lay(SubtitleLook::Glass);
+        assert_eq!(glass.backing.len(), 3);
+        assert!(matches!(glass.backing[1], Item::LinearGradient { .. }));
+        // En haut, le fondu cinéma part du haut de l'image.
+        let mut top = SubtitleStyle::new(SubtitleLook::Cinema);
+        top.position = BandPosition::Top;
+        let g = layout_subtitle(&mut fonts, text, &top, 1920.0, 1080.0);
+        assert_eq!(g.rect[1], 0.0);
+    }
+
+    #[test]
     fn subtitles_follow_their_alignment_and_show_the_reference_in_its_color() {
         let mut fonts = fonts();
         let (text, reference) = ("Que ton règne vienne", "Matthieu 6:10");
@@ -719,7 +853,7 @@ mod tests {
                 assert!(x >= -0.5 && x + w <= 1920.5, "{look:?} hors écran : {:?}", g.rect);
             }
             assert!(left.lines[0].0.x < 1920.0 * 0.25 && right.lines[0].0.x > 1920.0 * 0.75, "{look:?}");
-            if look != SubtitleLook::Bar {
+            if !matches!(look, SubtitleLook::Bar | SubtitleLook::Cinema) {
                 assert!(left.rect[0] < center.rect[0] && center.rect[0] < right.rect[0], "{look:?}");
             }
             assert_eq!(center.lines[1].0.color, SubtitleStyle::new(look).reference_color(), "{look:?}");
