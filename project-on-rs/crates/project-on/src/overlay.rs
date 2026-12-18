@@ -1,87 +1,9 @@
-//! L'habillage du direct : le **lower third** (touche L), qui présente le contenu du direct
-//! (référence biblique, cantique, prédication), et les **sous-titres** (touche S), un long paragraphe découpé en morceaux
-//! que l'on fait avancer avec ← et →. Ils partent vers la diffusion (Web, NDI) et la sortie HDMI ;
-//! la salle garde le slide entier.
+//! Les **sous-titres** du direct (touche S) : le texte du slide, seul habillage des sorties Web, NDI
+//! et HDMI (demande du 18 décembre 2026 : plus de bandeau ni de lower third). Un long paragraphe
+//! peut être découpé en morceaux que l'on fait avancer avec ← et → ; la salle garde le slide entier.
 
-use std::time::Instant;
-
-use po_design::SlideSource;
-use po_design::graphics::{LowerThirdStyle, LowerThirdText, Purpose, SubtitleStyle};
+use po_design::graphics::SubtitleStyle;
 use po_layout::Slide;
-
-/// Le lower third.
-#[derive(Debug, Clone)]
-pub struct LowerThird {
-    pub id: String,
-    pub name: String,
-    pub style: LowerThirdStyle,
-    /// Affiché (ou en train d'entrer), sinon masqué (ou en train de sortir).
-    pub shown: bool,
-    /// Depuis quand il entre ou sort.
-    pub since: Instant,
-    /// Déjà affiché une fois (avant : rien ne sort).
-    toggled: bool,
-}
-
-impl LowerThird {
-    pub fn new(id: &str, name: &str, style: LowerThirdStyle) -> Self {
-        LowerThird { id: id.into(), name: name.into(), style, shown: false, since: Instant::now(), toggled: false }
-    }
-
-    /// Affiche ou masque (touche L).
-    pub fn toggle(&mut self) {
-        self.shown = !self.shown;
-        self.since = Instant::now();
-        self.toggled = true;
-    }
-
-    pub fn set_shown(&mut self, shown: bool) {
-        if self.shown != shown {
-            self.toggle();
-        }
-    }
-
-    /// Le texte à montrer : celui du direct (rien pour un texte saisi ou un écran de l'église).
-    pub fn current_text(&self, live: Option<(&Slide, &str)>) -> LowerThirdText {
-        live.map(|(slide, title)| auto_text(slide, title, self.style.purpose)).unwrap_or_default()
-    }
-
-    /// Encore visible (affiché, ou en train de sortir) ?
-    pub fn visible(&self, now: Instant) -> bool {
-        self.shown
-            || (self.toggled && now.duration_since(self.since).as_millis() < u128::from(self.style.motion.duration_ms))
-    }
-}
-
-/// La référence sans son « (2/5) » de découpage.
-fn bare_reference(reference: &str) -> String {
-    let first = reference.lines().next().unwrap_or("").trim();
-    match first.rfind(" (") {
-        Some(i) if first.ends_with(')') && first[i + 2..first.len() - 1].contains('/') => first[..i].trim().to_string(),
-        _ => first.to_string(),
-    }
-}
-
-/// Le texte automatique d'un lower third, d'après le slide au direct et le titre de son programme.
-pub fn auto_text(slide: &Slide, program_title: &str, purpose: Purpose) -> LowerThirdText {
-    let reference = bare_reference(&slide.reference);
-    match slide.source {
-        SlideSource::Bible => LowerThirdText::new(reference, if purpose == Purpose::Bible { "Bible" } else { "" }),
-        SlideSource::Sermon | SlideSource::Expose | SlideSource::Brochure | SlideSource::Book => {
-            // « 1953-09-12 - La Foi » : le titre en grand, la date dessous.
-            match program_title.split_once(" - ") {
-                Some((date, title)) => LowerThirdText::new(title.trim(), date.trim()),
-                None => LowerThirdText::new(program_title.trim(), ""),
-            }
-        }
-        SlideSource::Hymn => match reference.split_once(" - ") {
-            Some((number, title)) => LowerThirdText::new(title.trim(), format!("Cantique {}", number.trim())),
-            None => LowerThirdText::new(reference, "Cantique"),
-        },
-        // Un texte saisi, une image ou un écran de l'église : pas de lower third.
-        SlideSource::Custom => LowerThirdText::default(),
-    }
-}
 
 /// Les sous-titres.
 #[derive(Debug, Clone)]
@@ -140,37 +62,8 @@ impl Subtitles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use po_design::graphics::{SubtitleLook, builtin_lower_thirds};
-
-    #[test]
-    fn the_automatic_text_follows_the_live_content() {
-        let verse = Slide::new("Car Dieu a tant aimé…", "Jean 3:16 (1/2)", SlideSource::Bible);
-        assert_eq!(auto_text(&verse, "Jean 3", Purpose::Bible), LowerThirdText::new("Jean 3:16", "Bible"));
-        let paragraph = Slide::new("…", "1953-09-12 - La Foi - 2", SlideSource::Sermon);
-        assert_eq!(
-            auto_text(&paragraph, "1953-09-12 - La Foi", Purpose::Sermon),
-            LowerThirdText::new("La Foi", "1953-09-12")
-        );
-        let stanza = Slide::new("…", "12 - À toi la gloire\nRefrain", SlideSource::Hymn);
-        assert_eq!(auto_text(&stanza, "", Purpose::Generic), LowerThirdText::new("À toi la gloire", "Cantique 12"));
-    }
-
-    #[test]
-    fn showing_and_hiding_animates_then_disappears() {
-        let (_, _, _, style) = builtin_lower_thirds().remove(1);
-        let mut lt = LowerThird::new("lt", "Essai", style);
-        let now = Instant::now();
-        assert!(!lt.visible(now));
-        lt.toggle();
-        assert!(lt.shown && lt.visible(now));
-        lt.toggle();
-        assert!(lt.visible(Instant::now()), "il sort en douceur");
-        assert!(!lt.visible(Instant::now() + std::time::Duration::from_secs(5)));
-        // Sans direct, ou sur un texte saisi : rien à présenter.
-        assert_eq!(lt.current_text(None), LowerThirdText::default());
-        let typed = Slide::new("Bienvenue à tous", "Annonce", SlideSource::Custom);
-        assert_eq!(lt.current_text(Some((&typed, ""))), LowerThirdText::default());
-    }
+    use po_design::SlideSource;
+    use po_design::graphics::SubtitleLook;
 
     #[test]
     fn subtitles_step_through_chunks_before_the_slide_changes() {

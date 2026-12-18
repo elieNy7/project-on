@@ -1,9 +1,8 @@
 //! Les sorties de diffusion rendues par Project-On : la source **NDI** « Project-On Diffusion »
-//! (bandeau et lower third, avec transparence) et les sorties **HDMI** (une fenêtre plein écran
-//! sur un écran branché au mélangeur : bandeau ou sous-titres sur une couleur de clé, ou retour de
-//! scène). Elles montrent ce que montrent les écrans Web du même genre (`po_web::Hub`), avec le
-//! même moteur de rendu. Le rendu se fait dans un fil à part, seulement quand l'image change
-//! (30 fois par seconde pendant l'entrée ou la sortie d'un lower third).
+//! (les sous-titres, avec transparence) et les sorties **HDMI** (une fenêtre plein écran sur un
+//! écran branché au mélangeur : les sous-titres sur une couleur de clé, ou le retour de scène).
+//! Elles montrent ce que montrent les écrans Web du même genre (`po_web::Hub`), avec le même moteur
+//! de rendu. Le rendu se fait dans un fil à part, seulement quand l'image change.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -19,7 +18,7 @@ pub struct Wanted {
     pub ndi: bool,
     /// Les sorties HDMI : genre et taille.
     pub hdmi: Vec<(ScreenKind, (u32, u32))>,
-    /// La couleur de clé des sorties HDMI (bandeau, sous-titres).
+    /// La couleur de clé des sorties HDMI (sous-titres).
     pub key: Option<Rgba>,
     /// La mire (F8) à la place des sorties HDMI.
     pub pattern: bool,
@@ -158,7 +157,7 @@ fn render_loop(hub: &Hub, shared: &Mutex<Shared>, wake: &dyn Fn()) {
         }
         let mut next: Option<Duration> = None;
         if let Some(sender) = &ndi {
-            let (pixels, again) = hub.render_rgba(&current, ScreenKind::Broadcast, 1920, 1080, None, false);
+            let (pixels, again) = hub.render_rgba(&current, ScreenKind::Subtitles, 1920, 1080, None, false);
             if !pixels.is_empty() {
                 sender.send(Arc::new(po_ndi::Image::from_premultiplied_rgba(1920, 1080, &pixels)));
             }
@@ -197,18 +196,18 @@ mod tests {
         let ctx = egui::Context::default();
         let mut outputs = Outputs::start(hub, || {});
         outputs.want(Wanted {
-            hdmi: vec![(ScreenKind::Broadcast, (320, 180)), (ScreenKind::Stage, (320, 180))],
+            hdmi: vec![(ScreenKind::Subtitles, (320, 180)), (ScreenKind::Stage, (320, 180))],
             key: Some(Rgba::rgb(255, 0, 255)),
             ..Wanted::default()
         });
         let start = Instant::now();
-        while (outputs.texture(ScreenKind::Broadcast).is_none() || outputs.texture(ScreenKind::Stage).is_none())
+        while (outputs.texture(ScreenKind::Subtitles).is_none() || outputs.texture(ScreenKind::Stage).is_none())
             && start.elapsed() < Duration::from_secs(10)
         {
             std::thread::sleep(Duration::from_millis(20));
             outputs.upload(&ctx);
         }
-        assert_eq!(outputs.texture(ScreenKind::Broadcast).unwrap().size(), [320, 180]);
+        assert_eq!(outputs.texture(ScreenKind::Subtitles).unwrap().size(), [320, 180]);
         assert!(outputs.texture(ScreenKind::Stage).is_some());
         assert_eq!(outputs.ndi_status(), None, "NDI arrêtée tant qu'on ne la demande pas");
     }

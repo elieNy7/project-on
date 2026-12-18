@@ -233,10 +233,10 @@ where
 fn measure_web(paragraphs: &[String]) -> Result<Value> {
     let hub = po_web::Hub::new(projection_fonts());
     let server = po_web::start(hub.clone(), ([127, 0, 0, 1], 0).into())?;
-    let url = format!("ws://{}/ws/salle", server.addr);
+    let url = format!("ws://{}/ws/sous-titres", server.addr);
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     runtime.block_on(async move {
-        hub.publish(Slide::new("Bienvenue", "", SlideSource::Custom), design());
+        hub.publish(Slide::new("Bienvenue", "", SlideSource::Custom));
         let sizes = [(1920, 1080), (1280, 720), (1024, 768)];
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, Instant)>();
         let mut tasks = Vec::new();
@@ -252,10 +252,9 @@ fn measure_web(paragraphs: &[String]) -> Result<Value> {
             }));
         }
         let mut sent = std::collections::HashMap::new();
-        let style = design();
         for text in paragraphs.iter().take(100) {
             let at = Instant::now();
-            let seq = hub.publish(Slide::new(text.clone(), "Référence", SlideSource::Sermon), style.clone());
+            let seq = hub.publish(Slide::new(text.clone(), "Référence", SlideSource::Sermon));
             sent.insert(seq, at);
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
@@ -495,22 +494,15 @@ fn tout(db_path: &Path, out_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Des écrans Web de démonstration : un paragraphe réel change toutes les 4 s, avec à chaque fois
-/// une autre transition ; le bandeau suit vos réglages OBS de la 2.x (lus sans rien écrire).
+/// Des écrans Web de démonstration : un paragraphe réel change toutes les 4 s, en sous-titres,
+/// avec à chaque fois un autre design.
 fn servir(db_path: &Path, port: u16) -> Result<()> {
-    use po_design::AnimationKind;
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
     let db = Database::open(db_path, Mode::ReadOnly)?;
     let paragraphs: Vec<String> = sample_paragraphs(&db)?.into_iter().step_by(7).take(60).collect();
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
     let server = po_web::start(hub.clone(), ([127, 0, 0, 1], port).into())?;
     println!("Écrans : http://{}/", server.addr);
-    let band = legacy_band();
-    // Un fond image (servi aux navigateurs) et l'identification de Branham.
-    let mut room = design();
-    room.background.image =
-        Some(po_layout::bundled_backgrounds_dir().join("bg-bleu-nuit_16x9.png").to_string_lossy().into_owned());
-    let kinds =
-        [AnimationKind::Fade, AnimationKind::Slide, AnimationKind::Scale, AnimationKind::Blur, AnimationKind::Reveal];
     let slide = |i: usize| {
         Slide::new(
             paragraphs[i % paragraphs.len()].clone(),
@@ -520,20 +512,13 @@ fn servir(db_path: &Path, port: u16) -> Result<()> {
     };
     // Jusqu'à l'arrêt du processus.
     for i in 0..usize::MAX {
-        let mut design = room.clone();
-        design.animation.kind = kinds[i % kinds.len()];
-        design.animation.duration_ms = 700;
-        // La diffusion alterne le bandeau et le design de slide (son texte sur fond transparent).
-        let broadcast =
-            if (i / 3) % 2 == 0 { po_web::Look::Band(band.clone()) } else { po_web::Look::Slide(design.clone()) };
+        let look = SubtitleLook::ALL[i % SubtitleLook::ALL.len()];
         let context = po_web::Context {
-            design,
-            broadcast,
             next: Some(slide(i + 1)),
             hidden: i % 7 == 6,
             clock: format!("10:{:02}", i % 60),
             status: format!("Prédication · {}:00 restantes", 30 - i % 30),
-            ..po_web::Context::default()
+            subtitle: Some((SubtitleStyle::new(look), paragraphs[i % paragraphs.len()].clone())),
         };
         hub.update(Some(slide(i)), context);
         std::thread::sleep(Duration::from_secs(4));
@@ -551,18 +536,23 @@ fn regie_web(db_path: &Path, port: u16, seconds: u64) -> Result<()> {
     config.web_port = Some(port);
     let mut harness = ui_harness(config);
     harness.run_ok();
-    // Le design des sorties choisi sur ce poste (PO_SORTIES, sinon celui de designs-choisis.json).
-    let chosen = std::env::var("PO_SORTIES").ok().or_else(|| {
+    // Les sous-titres choisis sur ce poste (PO_SOUS_TITRES, sinon ceux de designs-choisis.json).
+    let chosen = std::env::var("PO_SOUS_TITRES").ok().or_else(|| {
         let file =
             PathBuf::from(std::env::var_os("APPDATA")?).join("Project-On").join("data").join("designs-choisis.json");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-        v.get("sorties").and_then(Value::as_str).map(str::to_string)
+        v.get("sous_titres").and_then(Value::as_str).map(str::to_string)
     });
     if let Some(id) = chosen {
         let app = harness.state_mut().app();
-        if let Some(output) = app.designs.find(&id).and_then(project_on::designs::Output::of) {
-            println!("Sorties : {}", output.name);
-            app.output = output;
+        if let Some(design) = app.designs.find(&id).cloned()
+            && let po_design::library::DesignBody::Subtitles(style) = design.body
+        {
+            println!("Sous-titres : {}", design.name);
+            app.subtitles.id = design.id;
+            app.subtitles.name = design.name;
+            app.subtitles.style = style;
+            app.subtitles.cut_for = None;
         }
     }
     let addr = harness.state_mut().app().web.as_ref().and_then(|w| w.addr()).ok_or("serveur Web absent")?;
@@ -577,10 +567,10 @@ fn regie_web(db_path: &Path, port: u16, seconds: u64) -> Result<()> {
     let mut saved = false;
     while start.elapsed() < Duration::from_secs(seconds) {
         harness.step();
-        // L'image exacte de la source NDI (le genre « diffusion », 1920 × 1080), une fois.
+        // L'image exacte de la source NDI (les sous-titres, 1920 × 1080), une fois.
         if !saved && start.elapsed() > Duration::from_secs(3) {
             let hub = harness.state_mut().app().hub.clone();
-            let (pixels, _) = hub.render_rgba(&hub.program(), po_web::ScreenKind::Broadcast, 1920, 1080, None, false);
+            let (pixels, _) = hub.render_rgba(&hub.program(), po_web::ScreenKind::Subtitles, 1920, 1080, None, false);
             let mut board = checkerboard(1920, 1080)?;
             if let Some(image) =
                 tiny_skia::Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(1920, 1080).ok_or("taille")?)
@@ -607,16 +597,6 @@ fn regie_web(db_path: &Path, port: u16, seconds: u64) -> Result<()> {
     Ok(())
 }
 
-/// Le bandeau des réglages « OBS » de la 2.x de ce poste (lus sans rien écrire).
-fn legacy_band() -> po_design::Band {
-    std::env::var_os("APPDATA")
-        .map(|d| PathBuf::from(d).join("Project-On").join("data").join("settings.json"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("obs").and_then(|o| o.get("output")).cloned())
-        .map_or_else(po_design::Band::default, |output| po_design::Band::from_obs_output(&output))
-}
-
 /// Un damier, comme les logiciels de montage montrent la transparence (là où passe la vidéo).
 fn checkerboard(width: u32, height: u32) -> Result<tiny_skia::Pixmap> {
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or("taille")?;
@@ -638,29 +618,25 @@ fn capture_web(db_path: &Path, out_dir: &Path) -> Result<()> {
     let paragraphs = sample_paragraphs(&db)?;
     let mut fonts = project_on::worker::fonts_from(&fonts_dir());
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
-    let mut room = design();
-    room.background.image =
-        Some(po_layout::bundled_backgrounds_dir().join("bg-bleu-nuit_16x9.png").to_string_lossy().into_owned());
     let slide = Slide::new(paragraphs[2].clone(), "La Foi · §12", SlideSource::Sermon);
     let next = Slide::new(paragraphs[3].clone(), "La Foi · §13", SlideSource::Sermon);
+    let subtitle = po_design::graphics::SubtitleStyle::new(po_design::graphics::SubtitleLook::Translucent);
     hub.update(
         Some(slide),
         po_web::Context {
-            design: room,
-            broadcast: po_web::Look::Band(legacy_band()),
             next: Some(next),
             hidden: false,
             clock: "10:42".into(),
             status: "Prédication · 32:15 restantes".into(),
-            ..po_web::Context::default()
+            subtitle: Some((subtitle, paragraphs[2].clone())),
         },
     );
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);
-    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, 2 * h + 3 * gap).ok_or("taille")?;
+    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, h + 2 * gap).ok_or("taille")?;
     sheet.fill(tiny_skia::Color::from_rgba8(11, 18, 23, 255));
     let mut renderer = Renderer::new();
-    let kinds = [ScreenKind::Room, ScreenKind::Broadcast, ScreenKind::Subtitles, ScreenKind::Stage];
+    let kinds = [ScreenKind::Subtitles, ScreenKind::Stage];
     for (i, kind) in kinds.into_iter().enumerate() {
         let list = hub.layout(&program, kind, 1920.0, 1080.0);
         let image = renderer.render(&mut fonts, &list, w, h)?;
@@ -687,7 +663,7 @@ fn capture_web(db_path: &Path, out_dir: &Path) -> Result<()> {
         runtime.block_on(async move {
             let mut sockets = Vec::new();
             let screens =
-                [("salle", 1920, 1080), ("diffusion", 1920, 1080), ("retour", 1280, 800), ("hall", 1366, 768)];
+                [("sous-titres", 1920, 1080), ("diffusion", 1920, 1080), ("retour", 1280, 800), ("hall", 1366, 768)];
             for (screen, w, h) in screens {
                 let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{screen}"))
                     .await
@@ -745,7 +721,7 @@ fn capture_designs(db_path: &Path, out_dir: &Path) -> Result<()> {
     let mut fonts = project_on::worker::fonts_from(&fonts_dir());
     let mut renderer = Renderer::new();
     let room_2x = ui_config(db_path, out_dir).settings.projection.clone();
-    let designs = po_design::library::builtin(&RoomDesign::from_projection(&room_2x), &legacy_band());
+    let designs = po_design::library::builtin(&RoomDesign::from_projection(&room_2x));
     let slide = project_on::designs::sample_slide();
     let [w, h] = project_on::designs::PREVIEW_SIZE;
     let (gap, label) = (16u32, 40u32);
@@ -803,7 +779,7 @@ fn capture_designs(db_path: &Path, out_dir: &Path) -> Result<()> {
     std::fs::write(out_dir.join("designs.png"), encode_png(&sheet)?)?;
     println!("Planche : {} ({} designs)", out_dir.join("designs.png").display(), designs.len());
 
-    // La page Designs : un paragraphe au direct, le lower third et les sous-titres affichés.
+    // La page Designs : un paragraphe au direct, les sous-titres affichés.
     let mut harness = ui_harness(ui_config(db_path, out_dir));
     harness.run_ok();
     harness.state_mut().app().select_sermon(40);
@@ -814,8 +790,7 @@ fn capture_designs(db_path: &Path, out_dir: &Path) -> Result<()> {
     until(&mut harness, |a| !a.rendering() && a.live_frame().is_some());
     let app = harness.state_mut().app();
     app.page = project_on::library::Page::Designs;
-    app.toggle_lower_third();
-    app.designs.selected = Some("lt-moderne".into());
+    app.designs.selected = Some("st-capsule".into());
     for _ in 0..40 {
         harness.step();
         std::thread::sleep(Duration::from_millis(25));
@@ -963,7 +938,7 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     harness.state_mut().app().playlist.selected = vec![start];
     save(&mut harness, "playlist")?;
 
-    // Designs : le lower third et les sous-titres affichés sur le paragraphe au direct.
+    // Designs : les sous-titres affichés sur le paragraphe au direct.
     harness.state_mut().app().select_sermon(40);
     harness.step();
     harness.state_mut().app().cue_sermon_entry(3);
@@ -973,14 +948,12 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     {
         let app = harness.state_mut().app();
         app.page = Page::Designs;
-        app.toggle_lower_third();
-        app.designs.selected = Some("lt-moderne".into());
+        app.designs.selected = Some("st-capsule".into());
     }
     save(&mut harness, "designs")?;
     // Réglages → Projection : un fond fourni choisi, l'aperçu en direct et la galerie des fonds.
     {
         let app = harness.state_mut().app();
-        app.toggle_lower_third();
         let mut settings = app.settings.clone();
         settings.projection.bg_mode = "image".into();
         settings.projection.bg_image =
@@ -1004,12 +977,9 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     harness.state_mut().app().page = Page::Media;
     save(&mut harness, "medias")?;
 
-    // Les écrans Web : salle, diffusion (transparente), sous-titres, retour de scène.
+    // Les écrans Web : les sous-titres (transparents) et le retour de scène.
     let mut fonts = project_on::worker::fonts_from(&fonts_dir());
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
-    let mut room = design();
-    room.background.image =
-        Some(po_layout::bundled_backgrounds_dir().join("bg-bleu-nuit_16x9.png").to_string_lossy().into_owned());
     // Jean 3:16 au direct, 3:17 en suivant (le programme du chapitre commence au verset 1).
     let text = |i: usize| bible.get(i).map_or_else(String::new, |e| e.text.clone());
     let reference = |i: usize| bible.get(i).map_or_else(String::new, |e| e.reference.clone());
@@ -1017,27 +987,19 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     hub.update(
         Some(Slide::new(text(15), reference(15), SlideSource::Bible)),
         po_web::Context {
-            design: room,
-            broadcast: po_web::Look::Band(po_design::Band::default()),
             next: Some(Slide::new(text(16), reference(16), SlideSource::Bible)),
             hidden: false,
             clock: "10:42".into(),
             status: "Lecture · 4:15 restantes".into(),
             subtitle: Some((subtitle, text(15))),
-            ..po_web::Context::default()
         },
     );
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);
-    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, 2 * h + 3 * gap).ok_or("taille")?;
+    let mut sheet = tiny_skia::Pixmap::new(2 * w + 3 * gap, h + 2 * gap).ok_or("taille")?;
     sheet.fill(tiny_skia::Color::from_rgba8(11, 18, 23, 255));
     let mut renderer = Renderer::new();
-    let kinds = [
-        po_web::ScreenKind::Room,
-        po_web::ScreenKind::Broadcast,
-        po_web::ScreenKind::Subtitles,
-        po_web::ScreenKind::Stage,
-    ];
+    let kinds = [po_web::ScreenKind::Subtitles, po_web::ScreenKind::Stage];
     for (i, kind) in kinds.into_iter().enumerate() {
         let list = hub.layout(&program, kind, 1920.0, 1080.0);
         let image = renderer.render(&mut fonts, &list, w, h)?;

@@ -207,7 +207,7 @@ impl Web {
             });
         }
         ui.label(
-            RichText::new("Dans OBS : une source « Navigateur » sur l'adresse Diffusion (l'ancienne /obs y mène).")
+            RichText::new("Dans OBS : une source « Navigateur » sur l'adresse des sous-titres (l'ancienne /obs y mène). Sur un téléviseur : ajoutez ?fond=noir.")
                 .font(regular(11.0))
                 .color(FAINT),
         );

@@ -22,7 +22,6 @@ pub enum Action {
     Search,
     ParagraphSearch,
     Help,
-    LowerThird,
     Subtitles,
     HdmiPattern,
     NextSection,
@@ -35,7 +34,7 @@ pub enum Action {
 }
 
 /// (action, identifiant de la 2.8, libellé, touche par défaut).
-pub const ACTIONS: [(Action, &str, &str, &str); 20] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 19] = [
     (Action::Take, "take", "Envoyer l'aperçu au direct", "F2"),
     (Action::NextSlide, "next_slide", "Slide suivant (télécommande)", "PgDown"),
     (Action::PrevSlide, "prev_slide", "Slide précédent (télécommande)", "PgUp"),
@@ -46,7 +45,6 @@ pub const ACTIONS: [(Action, &str, &str, &str); 20] = [
     (Action::Search, "search", "Rechercher dans la bibliothèque", "Ctrl+F"),
     (Action::ParagraphSearch, "paragraph_search", "Rechercher un paragraphe", "Ctrl+G"),
     (Action::Help, "help", "Aide des raccourcis", "F1"),
-    (Action::LowerThird, "lower_third", "Afficher / masquer le lower third", "L"),
     (Action::Subtitles, "subtitles", "Afficher / masquer les sous-titres", "S"),
     (Action::HdmiPattern, "hdmi_mire", "Mire de la sortie HDMI", "F8"),
     (Action::NextSection, "next_section", "Déroulé : section suivante", "Ctrl+Alt+N"),

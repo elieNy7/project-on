@@ -1,9 +1,9 @@
 //! La projection Web de Project-On : un serveur local qui envoie à chaque écran (navigateur, OBS,
 //! téléviseur, tablette du chantre…) ce qu'il doit afficher.
 //!
-//! - **Plusieurs écrans** : la salle (le slide plein écran), la diffusion (le bandeau sur fond
-//!   transparent pour OBS, vMix ou Pgraphics ; l'adresse `/obs` de la 2.8 y mène), les sous-titres
-//!   et le retour de scène (slide au direct, suivant, heure, déroulé).
+//! - **Deux écrans** : les sous-titres (le texte du direct sur fond transparent, pour OBS, vMix,
+//!   Pgraphics ou un téléviseur ; les adresses de la salle, de la diffusion et `/obs` y mènent) et
+//!   le retour de scène (slide au direct, suivant, heure, déroulé).
 //! - **Lecture seule** : un écran reçoit des images, il ne peut rien piloter (comme le serveur local
 //!   de Pgraphics, ADR-0002). Les seuls messages acceptés d'un client sont sa taille, un accusé de
 //!   réception et la réponse au ping.
@@ -23,9 +23,7 @@ mod server;
 pub use access::{Access, new_token, qr, qr_svg};
 pub use protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 pub use screens::{DROPPED_FOR, PRESETS, ScreenInfo, ScreenKind, ScreenState};
-pub use server::{
-    Adjust, Context, Hub, Look, Overlay, OverlayFrame, Program, Server, room_transparent, start, start_near,
-};
+pub use server::{Adjust, Context, Hub, Program, Server, start, start_near};
 
 /// L'adresse de ce poste sur le réseau local (celle que les autres appareils utilisent), si le
 /// poste est relié à un réseau. Aucun paquet n'est envoyé : la table de routage choisit l'interface.

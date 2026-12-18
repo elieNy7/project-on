@@ -18,8 +18,8 @@ pub enum ServerMessage {
     /// Ce que l'écran doit afficher. `seq` augmente à chaque slide mis au direct : un `seq` nouveau
     /// s'anime avec `animation`, un `seq` inchangé (l'heure, le texte masqué, une autre taille)
     /// remplace l'image sans transition. `hidden` : le texte est masqué, le fond reste.
-    /// `transparent` : la page se pose sur une vidéo (diffusion, sous-titres, ou un écran de salle
-    /// réglé sans fond) ; il suit les réglages sans recharger la page.
+    /// `transparent` : la page se pose sur une vidéo (les sous-titres) ; il suit les réglages sans
+    /// recharger la page.
     Frame {
         seq: u64,
         list: DisplayList,

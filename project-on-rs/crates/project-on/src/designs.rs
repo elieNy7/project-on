@@ -1,28 +1,26 @@
-//! La page « Designs » : l'habillage en direct (lower third, sous-titres, sorties NDI et HDMI) et la
-//! bibliothèque de designs (grille d'aperçus réels par catégorie, « Mes designs » qu'on duplique,
-//! personnalise, importe et exporte).
+//! La page « Designs » : les sous-titres en direct (sorties Web, NDI et HDMI) et la bibliothèque de
+//! designs (liste d'aperçus réels par catégorie, « Mes designs » qu'on duplique, personnalise,
+//! importe et exporte).
 //!
 //! Un clic sur un design de salle le pose dans l'**Aperçu** ; « Appliquer au direct » l'envoie au
 //! direct. Le direct n'est jamais modifié par un simple clic.
 //!
-//! **Un seul design pour les sorties** : le design choisi par « Utiliser pour Web, NDI, HDMI » (un
-//! bandeau, ou un design de slide dont le texte est posé sur un fond transparent) habille l'écran
-//! Web « Diffusion », la source NDI et les sorties HDMI. Les écrans Web « Salle » reprennent
-//! toujours la projection de la salle (Réglages → Projection Web). Ce choix, le lower third et les
-//! sous-titres sont gardés d'un lancement à l'autre.
+//! **Les sorties ne montrent que les sous-titres** (demande du 18 décembre 2026) : l'écran Web, la
+//! source NDI et les sorties HDMI prennent le design de sous-titres choisi, gardé d'un lancement à
+//! l'autre. Les bandeaux et lower thirds ne sont plus proposés.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, pos2, vec2};
-use po_design::graphics::{Anchor, Entrance, Fill, LowerThirdText, Purpose, SubtitleLook};
+use po_design::graphics::SubtitleLook;
 use po_design::library::{CATEGORIES, Design, DesignBody, MyDesigns};
-use po_design::{Align, AnimationKind, Band, Direction, Rgba, RoomDesign, SlideSource};
+use po_design::{Align, AnimationKind, Rgba, RoomDesign, SlideSource};
 use po_layout::{DisplayList, Fonts, Slide};
 use po_render::Renderer;
 
-use crate::overlay::{LowerThird, Subtitles};
+use crate::overlay::Subtitles;
 use crate::theme::*;
 use crate::widgets::{self, Tone};
 
@@ -33,11 +31,8 @@ pub enum DesignAction {
     Preview(RoomDesign),
     /// Le design de l'Aperçu au direct.
     ApplyLive,
-    /// Le design des sorties Web, NDI et HDMI (un bandeau ou un design de slide).
-    Output(Design),
-    LowerThird(Design),
+    /// Le design des sous-titres : celui des sorties Web, NDI et HDMI.
     Subtitles(Design),
-    ToggleLowerThird,
     ToggleSubtitles,
     StepSubtitle(i32),
     Ndi(bool),
@@ -45,47 +40,9 @@ pub enum DesignAction {
     Status(String),
 }
 
-/// Le design des sorties Web, NDI et HDMI.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Output {
-    pub id: String,
-    pub name: String,
-    pub look: po_web::Look,
-}
-
-impl Output {
-    /// Un bandeau ou un design de slide peut habiller les sorties ; pas un lower third.
-    pub fn of(design: &Design) -> Option<Output> {
-        let look = match &design.body {
-            DesignBody::Room(room) => po_web::Look::Slide(room.clone()),
-            DesignBody::Band(band) => po_web::Look::Band(band.clone()),
-            DesignBody::LowerThird(_) | DesignBody::Subtitles(_) => return None,
-        };
-        Some(Output { id: design.id.clone(), name: design.name.clone(), look })
-    }
-}
-
-/// Le design des sorties avec les réglages de l'habillage (Réglages → Habillage → Diffusion).
-pub fn tuned_look(tuning: &po_design::tuning::Tuning, look: &po_web::Look) -> po_web::Look {
-    match look {
-        po_web::Look::Band(band) => po_web::Look::Band(tuning.apply_band(band)),
-        po_web::Look::Slide(design) => po_web::Look::Slide(tuning.apply_room(design)),
-    }
-}
-
-/// Les valeurs d'un design des sorties (pour partir de lui en personnalisant).
-pub fn look_tuning(look: &po_web::Look) -> po_design::tuning::Tuning {
-    match look {
-        po_web::Look::Band(band) => po_design::tuning::Tuning::of_band(band),
-        po_web::Look::Slide(design) => po_design::tuning::Tuning::of_room(design),
-    }
-}
-
-/// Les designs choisis, gardés d'un lancement à l'autre : sorties, lower third, sous-titres.
+/// Le design choisi, gardé d'un lancement à l'autre : les sous-titres.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choices {
-    pub output: Option<String>,
-    pub lower_third: Option<String>,
     pub subtitles: Option<String>,
 }
 
@@ -96,15 +53,11 @@ impl Choices {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(serde_json::Value::Null);
         let id = |key: &str| value.get(key).and_then(serde_json::Value::as_str).map(str::to_string);
-        Choices { output: id("sorties"), lower_third: id("lower_third"), subtitles: id("sous_titres") }
+        Choices { subtitles: id("sous_titres") }
     }
 
     pub fn save(&self, file: &std::path::Path) -> std::io::Result<()> {
-        let body = serde_json::json!({
-            "sorties": self.output,
-            "lower_third": self.lower_third,
-            "sous_titres": self.subtitles,
-        });
+        let body = serde_json::json!({ "sous_titres": self.subtitles });
         let tmp = file.with_extension("json.tmp");
         std::fs::write(&tmp, body.to_string())?;
         std::fs::rename(&tmp, file)
@@ -172,15 +125,6 @@ fn checker(list: &mut DisplayList) {
     list.backdrop = items;
 }
 
-fn sample_text(purpose: Purpose) -> LowerThirdText {
-    match purpose {
-        Purpose::Speaker => LowerThirdText::new("Frère Jean Mukendi", "Pasteur"),
-        Purpose::Sermon => LowerThirdText::new("La Foi est une ferme assurance", "47-0412 · Oakland"),
-        Purpose::Bible => LowerThirdText::new("Jean 3:16", "Louis Segond 1910"),
-        Purpose::Generic => LowerThirdText::new("À toi la gloire", "Cantique 12"),
-    }
-}
-
 /// L'aperçu d'un design (384 × 216, RVBA prémultiplié) avec le contenu `slide`.
 pub fn render_preview(fonts: &mut Fonts, renderer: &mut Renderer, body: &DesignBody, slide: &Slide) -> Vec<u8> {
     let (w, h) = (1920.0, 1080.0);
@@ -189,15 +133,9 @@ pub fn render_preview(fonts: &mut Fonts, renderer: &mut Renderer, body: &DesignB
             let mut probe = |list: &DisplayList, zone: [f32; 4]| renderer.backdrop_luminance(list, zone);
             po_layout::layout_room(fonts, slide, design, w, h, &mut probe)
         }
-        DesignBody::Band(band) => {
-            let mut list = po_layout::layout_band(fonts, slide, band, w, h);
-            checker(&mut list);
-            list
-        }
-        DesignBody::LowerThird(style) => {
-            let graphic = po_layout::graphics::layout_lower_third(fonts, &sample_text(style.purpose), style, w, h);
+        // Plus proposés (bandeaux, lower thirds d'avant) : un aperçu vide.
+        DesignBody::Band(_) | DesignBody::LowerThird(_) => {
             let mut list = DisplayList::blank(w, h, Rgba::TRANSPARENT);
-            list.items = graphic.items();
             checker(&mut list);
             list
         }
@@ -238,18 +176,18 @@ pub struct DesignsView {
     pub families: Vec<String>,
     /// Les aperçus rendus (non en mode PC modeste).
     pub previews_enabled: bool,
-    /// Les habillages réglés dans Réglages → Habillage : sous-titres, diffusion, lower third.
-    pub tuned: [bool; 3],
+    /// Les sous-titres réglés dans Réglages → Habillage.
+    pub tuned: bool,
 }
 
 impl DesignsView {
-    pub fn new(fonts_dir: PathBuf, designs_dir: Option<PathBuf>, room_2x: &RoomDesign, band_2x: &Band) -> Self {
+    pub fn new(fonts_dir: PathBuf, designs_dir: Option<PathBuf>, room_2x: &RoomDesign) -> Self {
         let mine = designs_dir.map(MyDesigns::new);
         let my_list = mine.as_ref().map(|m| m.load().0).unwrap_or_default();
         DesignsView {
             fonts_dir,
             mine,
-            builtin: po_design::library::builtin(room_2x, band_2x),
+            builtin: po_design::library::builtin(room_2x),
             my_list,
             filter: "Tout".into(),
             selected: None,
@@ -261,7 +199,7 @@ impl DesignsView {
             sample: None,
             families: Vec::new(),
             previews_enabled: true,
-            tuned: [false; 3],
+            tuned: false,
         }
     }
 
@@ -271,12 +209,14 @@ impl DesignsView {
     }
 
     /// Les designs intégrés suivent les réglages de la 2.x (« Mon design 2.x »).
-    pub fn refresh_builtin(&mut self, room_2x: &RoomDesign, band_2x: &Band) {
-        self.builtin = po_design::library::builtin(room_2x, band_2x);
+    pub fn refresh_builtin(&mut self, room_2x: &RoomDesign) {
+        self.builtin = po_design::library::builtin(room_2x);
     }
 
+    /// Les designs proposés : les slides de la salle et les sous-titres (un bandeau ou un lower
+    /// third d'avant, resté dans « Mes designs », n'apparaît plus).
     pub fn all(&self) -> impl Iterator<Item = &Design> {
-        self.builtin.iter().chain(self.my_list.iter())
+        self.builtin.iter().chain(self.my_list.iter()).filter(|d| d.body.offered())
     }
 
     pub fn find(&self, id: &str) -> Option<&Design> {
@@ -339,12 +279,10 @@ impl DesignsView {
     pub fn ui(
         &mut self,
         ui: &mut Ui,
-        lower_third: &mut LowerThird,
         subtitles: &mut Subtitles,
         ndi: (bool, Option<Result<String, String>>, i32),
         hdmi_count: usize,
         sample: &Slide,
-        output: &Output,
     ) -> Vec<DesignAction> {
         let mut actions = Vec::new();
         // Les deux sens : une page étroite (fenêtre en moitié d'écran) garde tout atteignable.
@@ -354,7 +292,7 @@ impl DesignsView {
             ui.add_space(6.0);
             ui.label(RichText::new("Designs").font(bold(19.0)).color(TEXT));
             ui.add_space(4.0);
-            live_card(ui, lower_third, subtitles, ndi, hdmi_count, output, self.tuned, &mut actions);
+            live_card(ui, subtitles, ndi, hdmi_count, self.tuned, &mut actions);
             ui.add_space(10.0);
             self.filters(ui);
             let designs = self.shown();
@@ -363,10 +301,10 @@ impl DesignsView {
             if let Some(id) = self.selected.clone()
                 && let Some(design) = self.find(&id).cloned()
             {
-                self.details(ui, &design, output, &mut actions);
+                self.details(ui, &design, &mut actions);
                 ui.add_space(10.0);
             }
-            self.grid(ui, page_w, &designs, lower_third, subtitles, output, &mut actions);
+            self.grid(ui, page_w, &designs, subtitles, &mut actions);
         });
         actions
     }
@@ -384,15 +322,12 @@ impl DesignsView {
         ui.add_space(8.0);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn grid(
         &mut self,
         ui: &mut Ui,
         page_w: f32,
         designs: &[Design],
-        lower_third: &LowerThird,
         subtitles: &Subtitles,
-        output: &Output,
         actions: &mut Vec<DesignAction>,
     ) {
         if designs.is_empty() {
@@ -410,11 +345,7 @@ impl DesignsView {
             ui.horizontal(|ui| {
                 for d in row {
                     let selected = self.selected.as_deref() == Some(d.id.as_str());
-                    let in_use = match &d.body {
-                        DesignBody::LowerThird(_) => lower_third.id == d.id,
-                        DesignBody::Subtitles(_) => subtitles.id == d.id,
-                        DesignBody::Room(_) | DesignBody::Band(_) => output.id == d.id,
-                    };
+                    let in_use = matches!(d.body, DesignBody::Subtitles(_)) && subtitles.id == d.id;
                     let r = self.card(ui, d, card_w, selected, in_use);
                     if r.clicked() {
                         self.selected = Some(d.id.clone());
@@ -424,13 +355,8 @@ impl DesignsView {
                             actions.push(DesignAction::Status(format!("« {} » dans l'Aperçu", d.name)));
                         }
                     }
-                    if r.double_clicked() {
-                        match &d.body {
-                            DesignBody::LowerThird(_) => actions.push(DesignAction::LowerThird(d.clone())),
-                            DesignBody::Subtitles(_) => actions.push(DesignAction::Subtitles(d.clone())),
-                            DesignBody::Band(_) => actions.push(DesignAction::Output(d.clone())),
-                            DesignBody::Room(_) => {}
-                        }
+                    if r.double_clicked() && matches!(d.body, DesignBody::Subtitles(_)) {
+                        actions.push(DesignAction::Subtitles(d.clone()));
                     }
                 }
             });
@@ -494,7 +420,7 @@ impl DesignsView {
         response
     }
 
-    fn details(&mut self, ui: &mut Ui, design: &Design, output: &Output, actions: &mut Vec<DesignAction>) {
+    fn details(&mut self, ui: &mut Ui, design: &Design, actions: &mut Vec<DesignAction>) {
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -515,19 +441,16 @@ impl DesignsView {
                         {
                             actions.push(DesignAction::ApplyLive);
                         }
-                        output_button(ui, design, output, actions);
-                    }
-                    DesignBody::Band(_) => output_button(ui, design, output, actions),
-                    DesignBody::LowerThird(_) => {
-                        if widgets::button(ui, None, "Utiliser comme lower third", Tone::Primary(ACCENT)).clicked() {
-                            actions.push(DesignAction::LowerThird(design.clone()));
-                        }
                     }
                     DesignBody::Subtitles(_) => {
-                        if widgets::button(ui, None, "Utiliser pour les sous-titres", Tone::Primary(ACCENT)).clicked() {
+                        if widgets::button(ui, None, "Utiliser pour Web, NDI, HDMI", Tone::Primary(ACCENT))
+                            .on_hover_text("Les sous-titres de l'écran Web, de la source NDI et des sorties HDMI")
+                            .clicked()
+                        {
                             actions.push(DesignAction::Subtitles(design.clone()));
                         }
                     }
+                    DesignBody::Band(_) | DesignBody::LowerThird(_) => {}
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_name).hint_text("Nom de la copie").desired_width(160.0),
@@ -652,69 +575,19 @@ impl DesignsView {
     }
 }
 
-/// Le bouton qui fait d'un design celui des sorties Web, NDI et HDMI.
-fn output_button(ui: &mut Ui, design: &Design, output: &Output, actions: &mut Vec<DesignAction>) {
-    if output.id == design.id {
-        ui.label(RichText::new("✔ Utilisé pour Web, NDI, HDMI").font(semibold(12.0)).color(PREVIEW));
-        return;
-    }
-    let about = match design.body {
-        DesignBody::Room(_) => {
-            "Le texte de ce design, sur fond transparent, sur l'écran Web Diffusion, la source NDI et les sorties HDMI. La projection de la salle et l'écran Web Salle ne changent pas."
-        }
-        _ => {
-            "Ce bandeau sur l'écran Web Diffusion, la source NDI et les sorties HDMI. La projection de la salle ne change pas."
-        }
-    };
-    if widgets::button(ui, None, "Utiliser pour Web, NDI, HDMI", Tone::Primary(ACCENT)).on_hover_text(about).clicked() {
-        actions.push(DesignAction::Output(design.clone()));
-    }
-}
-
-/// L'habillage en direct : lower third, sous-titres, sorties.
+/// Les sous-titres en direct, et les sorties qui les montrent (Web, NDI, HDMI).
 fn live_card(
     ui: &mut Ui,
-    lower_third: &mut LowerThird,
     subtitles: &mut Subtitles,
     (ndi_on, ndi_status, receivers): (bool, Option<Result<String, String>>, i32),
     hdmi_count: usize,
-    output: &Output,
-    [tuned_subtitles, tuned_output, tuned_lower_third]: [bool; 3],
+    tuned: bool,
     actions: &mut Vec<DesignAction>,
 ) {
-    let tuned_note = |ui: &mut Ui, tuned: bool| {
-        if tuned {
-            ui.label(RichText::new("· police et couleurs : Réglages → Habillage").font(regular(11.5)).color(FAINT));
-        }
-    };
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("HABILLAGE EN DIRECT").font(semibold(10.5)).color(FAINT));
+        ui.label(RichText::new("SOUS-TITRES EN DIRECT · WEB, NDI, HDMI").font(semibold(10.5)).color(FAINT));
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Web, NDI, HDMI :").font(medium(12.0)).color(MUTED));
-            ui.label(RichText::new(format!("« {} »", output.name)).font(semibold(12.5)).color(TEXT));
-            let what = match output.look {
-                po_web::Look::Band(_) => "bandeau, fond transparent",
-                po_web::Look::Slide(_) => "texte du design, fond transparent",
-            };
-            ui.label(
-                RichText::new(format!("({what}) · la projection garde son design")).font(regular(11.5)).color(FAINT),
-            );
-            tuned_note(ui, tuned_output);
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let label = if lower_third.shown { "Masquer le lower third  L" } else { "Afficher le lower third  L" };
-            let tone = if lower_third.shown { Tone::Primary(LIVE) } else { Tone::Secondary };
-            if widgets::button(ui, None, label, tone).clicked() {
-                actions.push(DesignAction::ToggleLowerThird);
-            }
-            ui.label(RichText::new(&lower_third.name).font(medium(12.0)).color(MUTED));
-            ui.label(RichText::new("suit le direct : Bible, cantique, prédication").font(regular(11.5)).color(FAINT));
-            tuned_note(ui, tuned_lower_third);
-        });
-        ui.add_space(6.0);
         ui.horizontal(|ui| {
             let label = if subtitles.shown { "Masquer les sous-titres  S" } else { "Afficher les sous-titres  S" };
             let tone = if subtitles.shown { Tone::Primary(LIVE) } else { Tone::Secondary };
@@ -722,7 +595,9 @@ fn live_card(
                 actions.push(DesignAction::ToggleSubtitles);
             }
             ui.label(RichText::new(&subtitles.name).font(medium(12.0)).color(MUTED));
-            tuned_note(ui, tuned_subtitles);
+            if tuned {
+                ui.label(RichText::new("· police et couleurs : Réglages → Habillage").font(regular(11.5)).color(FAINT));
+            }
             // Un texte long n'est plus coupé : les flèches ne servent que s'il y a plusieurs parties.
             if subtitles.shown && subtitles.chunks.len() > 1 {
                 if widgets::button(ui, None, "◀", Tone::Secondary).clicked() {
@@ -756,7 +631,7 @@ fn live_card(
             }
             ui.add_space(12.0);
             let hdmi = match hdmi_count {
-                0 => "Sortie HDMI : clic droit sur « Projection », puis un écran et « Diffusion »".to_string(),
+                0 => "Sortie HDMI : clic droit sur « Projection », puis un écran et « Sous-titres »".to_string(),
                 n => format!("{n} sortie(s) HDMI"),
             };
             ui.label(RichText::new(hdmi).font(regular(11.5)).color(MUTED));
@@ -799,14 +674,6 @@ fn family_edit(ui: &mut Ui, label: &str, family: &mut String, families: &[String
     changed
 }
 
-fn decimal_edit(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).font(regular(12.0)).color(MUTED));
-        ui.add(egui::Slider::new(value, range).fixed_decimals(2)).changed()
-    })
-    .inner
-}
-
 fn align_edit(ui: &mut Ui, label: &str, value: &mut Align) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).font(regular(12.0)).color(MUTED));
@@ -817,116 +684,6 @@ fn align_edit(ui: &mut Ui, label: &str, value: &mut Align) -> bool {
         changed
     })
     .inner
-}
-
-/// Les réglages détaillés d'un bandeau (ceux de la page « Navigateur OBS » de la 2.8).
-fn band_details(ui: &mut Ui, b: &mut po_design::Band) -> bool {
-    let mut changed = false;
-    egui::CollapsingHeader::new(RichText::new("Réglages détaillés").font(medium(12.5)).color(TEXT))
-        .id_salt("bandeau-details")
-        .show(ui, |ui| {
-            ui.label(RichText::new("TEXTE").font(semibold(10.5)).color(FAINT));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Graisse").font(regular(12.0)).color(MUTED));
-                for (w, l) in [(400, "Normale"), (500, "Moyenne"), (600, "Demi-gras"), (700, "Gras"), (800, "Extra")] {
-                    changed |= ui.radio_value(&mut b.weight, w, l).changed();
-                }
-            });
-            changed |= size_edit(ui, "Taille minimale (texte long)", &mut b.min_size, 12.0..=96.0);
-            changed |= decimal_edit(ui, "Espacement des lettres", &mut b.letter_spacing, 0.0..=10.0);
-            changed |= decimal_edit(ui, "Interligne", &mut b.line_height, 1.0..=2.0);
-            let mut lines = b.max_lines as f32;
-            if size_edit(ui, "Lignes au plus", &mut lines, 1.0..=8.0) {
-                b.max_lines = lines as usize;
-                changed = true;
-            }
-            changed |= align_edit(ui, "Texte", &mut b.align);
-            let mut shadow = b.shadow.is_some();
-            if ui.checkbox(&mut shadow, "Ombre du texte").changed() {
-                b.shadow = shadow.then_some((Rgba::new(0, 0, 0, 160), 6.0));
-                changed = true;
-            }
-            if let Some((color, blur)) = &mut b.shadow {
-                changed |= color_edit(ui, "Couleur de l'ombre", color);
-                changed |= size_edit(ui, "Flou de l'ombre", blur, 0.0..=30.0);
-            }
-
-            ui.add_space(4.0);
-            ui.label(RichText::new("RÉFÉRENCE").font(semibold(10.5)).color(FAINT));
-            ui.horizontal(|ui| {
-                for (look, l) in [
-                    (po_design::ReferenceLook::Badge, "Espacée, soulignée"),
-                    (po_design::ReferenceLook::Line, "Simple"),
-                    (po_design::ReferenceLook::Hidden, "Masquée"),
-                ] {
-                    changed |= ui.radio_value(&mut b.reference, look, l).changed();
-                }
-            });
-            if b.reference != po_design::ReferenceLook::Hidden {
-                changed |= size_edit(ui, "Taille de la référence", &mut b.ref_size, 12.0..=60.0);
-                changed |= color_edit(ui, "Couleur de la référence", &mut b.ref_color);
-                let mut accent = b.accent.is_some();
-                if ui.checkbox(&mut accent, "Filet sous la référence").changed() {
-                    b.accent = accent.then_some(b.ref_color);
-                    changed = true;
-                }
-                if let Some(color) = &mut b.accent {
-                    changed |= color_edit(ui, "Couleur du filet", color);
-                }
-            }
-
-            ui.add_space(4.0);
-            ui.label(RichText::new("BANDE").font(semibold(10.5)).color(FAINT));
-            let mut band = b.background.is_some();
-            if ui.checkbox(&mut band, "Bande derrière le texte").changed() {
-                b.background = band.then_some(Rgba::new(10, 14, 22, 230));
-                changed = true;
-            }
-            changed |= size_edit(ui, "Arrondi", &mut b.radius, 0.0..=60.0);
-            changed |= size_edit(ui, "Marge intérieure (côtés)", &mut b.padding.0, 0.0..=120.0);
-            changed |= size_edit(ui, "Marge intérieure (haut, bas)", &mut b.padding.1, 0.0..=120.0);
-            changed |= size_edit(ui, "Largeur (% de l'écran)", &mut b.max_width, 20.0..=100.0);
-
-            ui.add_space(4.0);
-            ui.label(RichText::new("PLACE DANS L'IMAGE").font(semibold(10.5)).color(FAINT));
-            if b.layout == po_design::BandLayout::Subtitle {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Position").font(regular(12.0)).color(MUTED));
-                    for (p, l) in [
-                        (po_design::BandPosition::Bottom, "En bas"),
-                        (po_design::BandPosition::Center, "Au centre"),
-                        (po_design::BandPosition::Top, "En haut"),
-                    ] {
-                        changed |= ui.radio_value(&mut b.position, p, l).changed();
-                    }
-                });
-                changed |= align_edit(ui, "Bande", &mut b.band_align);
-            }
-            changed |= size_edit(ui, "Zone de sécurité (%)", &mut b.safe_area, 0.0..=15.0);
-            changed |= size_edit(ui, "Décalage horizontal", &mut b.offset.0, -400.0..=400.0);
-            changed |= size_edit(ui, "Décalage vertical", &mut b.offset.1, -400.0..=400.0);
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Transition").font(regular(12.0)).color(MUTED));
-                for (kind, label) in [
-                    (AnimationKind::None, "Aucune"),
-                    (AnimationKind::Fade, "Fondu"),
-                    (AnimationKind::Slide, "Glissement"),
-                    (AnimationKind::Scale, "Zoom"),
-                    (AnimationKind::Blur, "Flou"),
-                    (AnimationKind::Reveal, "Balayage"),
-                ] {
-                    changed |= ui.radio_value(&mut b.animation.kind, kind, label).changed();
-                }
-            });
-            let mut ms = b.animation.duration_ms as f32;
-            if size_edit(ui, "Durée de la transition (ms)", &mut ms, 0.0..=2000.0) {
-                b.animation.duration_ms = ms as u32;
-                changed = true;
-            }
-        });
-    changed
 }
 
 fn size_edit(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> bool {
@@ -982,94 +739,8 @@ fn editor(ui: &mut Ui, design: &mut Design, families: &[String]) -> bool {
                 }
             });
         }
-        DesignBody::Band(b) => {
-            changed |= family_edit(ui, "Police", &mut b.family, families);
-            changed |= size_edit(ui, "Taille", &mut b.size, 16.0..=96.0);
-            changed |= ui.checkbox(&mut b.uppercase, "Capitales").changed();
-            changed |= color_edit(ui, "Texte", &mut b.text_color);
-            let mut bg = b.background.unwrap_or(Rgba::new(10, 14, 22, 230));
-            if color_edit(ui, "Bande", &mut bg) {
-                b.background = Some(bg);
-                changed = true;
-            }
-            ui.horizontal(|ui| {
-                for (layout, label) in [
-                    (po_design::BandLayout::Subtitle, "Sous-titre"),
-                    (po_design::BandLayout::LowerThird, "Lower third"),
-                    (po_design::BandLayout::SidePanel, "Panneau"),
-                    (po_design::BandLayout::FocusCard, "Carte"),
-                ] {
-                    changed |= ui.radio_value(&mut b.layout, layout, label).changed();
-                }
-            });
-            changed |= band_details(ui, b);
-        }
-        DesignBody::LowerThird(s) => {
-            changed |= family_edit(ui, "Police du titre", &mut s.title.family, families);
-            changed |= size_edit(ui, "Taille du titre", &mut s.title.size, 16.0..=110.0);
-            changed |= color_edit(ui, "Titre", &mut s.title.color);
-            changed |= family_edit(ui, "Police du sous-titre", &mut s.subtitle.family, families);
-            changed |= size_edit(ui, "Taille du sous-titre", &mut s.subtitle.size, 12.0..=80.0);
-            changed |= color_edit(ui, "Sous-titre", &mut s.subtitle.color);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Boîte").font(regular(12.0)).color(MUTED));
-                let mut kind = match s.fill {
-                    Fill::None => 0,
-                    Fill::Solid { .. } => 1,
-                    Fill::Gradient { .. } => 2,
-                };
-                let before = kind;
-                ui.radio_value(&mut kind, 0, "Aucune");
-                ui.radio_value(&mut kind, 1, "Unie");
-                ui.radio_value(&mut kind, 2, "Dégradé");
-                if kind != before {
-                    let base = Rgba::new(10, 14, 22, 215);
-                    s.fill = match kind {
-                        0 => Fill::None,
-                        1 => Fill::Solid { color: base },
-                        _ => Fill::Gradient { from: base, to: Rgba::new(10, 14, 22, 90) },
-                    };
-                    changed = true;
-                }
-            });
-            match &mut s.fill {
-                Fill::Solid { color } => changed |= color_edit(ui, "Couleur de la boîte", color),
-                Fill::Gradient { from, to } => {
-                    changed |= color_edit(ui, "Début du dégradé", from);
-                    changed |= color_edit(ui, "Fin du dégradé", to);
-                }
-                Fill::None => {}
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Position").font(regular(12.0)).color(MUTED));
-                for anchor in Anchor::ALL {
-                    changed |= ui.radio_value(&mut s.anchor, anchor, anchor.label()).changed();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Texte").font(regular(12.0)).color(MUTED));
-                changed |= ui.radio_value(&mut s.align, Align::Left, "À gauche").changed();
-                changed |= ui.radio_value(&mut s.align, Align::Center, "Centré").changed();
-                changed |= ui.radio_value(&mut s.align, Align::Right, "À droite").changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Entrée").font(regular(12.0)).color(MUTED));
-                for entrance in [
-                    Entrance::None,
-                    Entrance::Fade,
-                    Entrance::Slide(Direction::Right),
-                    Entrance::Reveal(Direction::Right),
-                    Entrance::WordByWord,
-                ] {
-                    changed |= ui.radio_value(&mut s.motion.enter, entrance, entrance.label()).changed();
-                }
-            });
-            let mut hold = s.hold_ms as f32 / 1000.0;
-            if size_edit(ui, "Durée d'affichage (s, 0 = jusqu'au masquage)", &mut hold, 0.0..=60.0) {
-                s.hold_ms = (hold * 1000.0) as u32;
-                changed = true;
-            }
-        }
+        // Plus proposés : rien à personnaliser.
+        DesignBody::Band(_) | DesignBody::LowerThird(_) => {}
         DesignBody::Subtitles(s) => {
             ui.horizontal_wrapped(|ui| {
                 let mut look = s.look;
@@ -1093,12 +764,12 @@ fn editor(ui: &mut Ui, design: &mut Design, families: &[String]) -> bool {
                 changed = true;
             }
             let mut accent = s.accent.is_some();
-            if ui.checkbox(&mut accent, "Filet doré").changed() {
+            if ui.checkbox(&mut accent, "Accent (filet, liseré, étiquette)").changed() {
                 s.accent = accent.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e).with_alpha(0.9));
                 changed = true;
             }
             if let Some(color) = &mut s.accent {
-                changed |= color_edit(ui, "Couleur du filet", color);
+                changed |= color_edit(ui, "Couleur de l'accent", color);
             }
             let mut lines = s.max_lines as f32;
             if size_edit(ui, "Lignes à pleine taille", &mut lines, 1.0..=3.0) {

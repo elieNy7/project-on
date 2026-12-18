@@ -26,7 +26,7 @@ use crate::library::books::{BOOK_KEYS, BooksView, EXPOSE_KEYS};
 use crate::library::playlist::{PlaylistAction, PlaylistMarks, PlaylistView};
 use crate::library::{Action, Marks, Origin, Page, Prepared, bible::BibleView, hymns::HymnsView, sermons::SermonsView};
 use crate::outputs::{Outputs, Wanted};
-use crate::overlay::{LowerThird, Subtitles};
+use crate::overlay::Subtitles;
 use crate::playlist::Playlists;
 use crate::projector::Projector;
 use crate::search::{self, Response, SearchThread};
@@ -124,20 +124,17 @@ pub struct App {
     projectors: Vec<Projector>,
     /// Ce qui vient de passer au direct, à diffuser aux écrans Web.
     pub taken: Option<Slide>,
-    /// Les écrans Web (salle, diffusion, sous-titres, retour de scène).
+    /// Les écrans Web (sous-titres, retour de scène).
     pub web: Option<crate::web::Web>,
     /// Ce qui est au direct, tel que le voit chaque genre d'écran (Web, NDI, HDMI).
     pub hub: std::sync::Arc<po_web::Hub>,
     pub outputs: Outputs,
-    pub lower_third: LowerThird,
     pub subtitles: Subtitles,
     /// On recule : le slide précédent montre son dernier sous-titre.
     subtitles_backwards: bool,
     /// Réglages → Habillage : la police, la taille, l'alignement et les couleurs des sous-titres,
-    /// de la diffusion et du lower third, par-dessus les designs choisis.
+    /// par-dessus le design choisi.
     pub tunings: po_design::tuning::Tunings,
-    /// Les réglages de la projection Web (par-dessus le design de la salle).
-    pub web_projection: po_design::web::WebProjection,
     /// Les réglages de la projection locale (écran de repos, zone de sécurité, fondus, veille).
     pub local_projection: crate::projector::LocalSettings,
     /// L'écran noir (B dans la projection).
@@ -174,8 +171,6 @@ pub struct App {
     video_volume: f32,
     /// La vidéo qui n'a pas pu être lue (pour ne pas réessayer à chaque image).
     video_failed: Option<String>,
-    /// Le design des sorties Web, NDI et HDMI (au départ, le bandeau « OBS » de la 2.x).
-    pub output: crate::designs::Output,
     help: bool,
     status: String,
     warm_up: Option<JoinHandle<(u64, Duration)>>,
@@ -207,15 +202,6 @@ enum UpdateJob {
     Download(JoinHandle<Result<PathBuf, String>>),
 }
 
-/// Le bandeau des écrans Web : les réglages « OBS » de la 2.x (`obs.output`), sinon ceux par défaut.
-fn band_of(settings: &Settings) -> po_design::Band {
-    settings
-        .other
-        .get("obs")
-        .and_then(|o| o.get("output"))
-        .map_or_else(po_design::Band::default, po_design::Band::from_obs_output)
-}
-
 fn animation_off() -> po_design::Animation {
     po_design::Animation { kind: AnimationKind::None, duration_ms: 0, direction: po_design::Direction::Up }
 }
@@ -232,22 +218,10 @@ impl App {
         let hub = po_web::Hub::new(crate::worker::fonts_from(&config.fonts_dir));
         let wake_outputs = ctx.clone();
         let outputs = Outputs::start(hub.clone(), move || wake_outputs.request_repaint());
-        let band_2x = band_of(settings);
         let designs_dir = config.locations.as_ref().map(|l| l.beta.data().join("designs"));
-        let mut designs = DesignsView::new(
-            config.fonts_dir.clone(),
-            designs_dir,
-            &RoomDesign::from_projection(&settings.projection),
-            &band_2x,
-        );
+        let mut designs =
+            DesignsView::new(config.fonts_dir.clone(), designs_dir, &RoomDesign::from_projection(&settings.projection));
         designs.families = crate::worker::fonts_from(&config.fonts_dir).families();
-        let lower_third = po_design::graphics::builtin_lower_thirds()
-            .into_iter()
-            .find(|(id, ..)| *id == "lt-moderne")
-            .map(|(id, name, _, style)| LowerThird::new(id, name, style))
-            .unwrap_or_else(|| {
-                LowerThird::new("lt", "Lower third", po_design::graphics::builtin_lower_thirds().remove(0).3)
-            });
         let subtitles = po_design::graphics::builtin_subtitles()
             .into_iter()
             .nth(1)
@@ -295,11 +269,9 @@ impl App {
             web: None,
             hub,
             outputs,
-            lower_third,
             subtitles,
             subtitles_backwards: false,
             tunings: po_design::tuning::Tunings::default(),
-            web_projection: po_design::web::WebProjection::default(),
             local_projection: crate::projector::LocalSettings::default(),
             blackout: crate::projector::Blackout::default(),
             welcome: None,
@@ -322,11 +294,6 @@ impl App {
             video_volume: 1.0,
             video_failed: None,
             media_view: crate::media::MediaView::new(settings.projection.media_default_duration.clamp(0, 600) as u32),
-            output: crate::designs::Output {
-                id: "bandeau-2x".into(),
-                name: "Mon bandeau 2.x".into(),
-                look: po_web::Look::Band(band_2x),
-            },
             help: false,
             status: "Prêt".into(),
             warm_up: None,
@@ -356,7 +323,7 @@ impl App {
             && hdmi.screen != "auto"
             && let Some(screen) = crate::screens::list().into_iter().find(|s| s.device == hdmi.screen)
         {
-            app.projectors.push(Projector::output(screen, po_web::ScreenKind::Broadcast));
+            app.projectors.push(Projector::output(screen, po_web::ScreenKind::Subtitles));
         }
         if let Some(port) = config.web_port {
             let file = config.locations.as_ref().map(|l| l.beta.data().join("web.json"));
@@ -417,26 +384,19 @@ impl App {
         self.shortcuts = Shortcuts::from_settings(loaded.other.get("shortcuts"));
         self.hdmi_key = po_layout::graphics::key_color(&loaded.hdmi.key_color);
         self.obs.configure(crate::obs::ObsSettings::from_settings(&loaded));
-        self.designs.refresh_builtin(&self.design, &band_of(&loaded));
+        self.designs.refresh_builtin(&self.design);
         self.tunings = po_design::tuning::Tunings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
-        self.web_projection =
-            po_design::web::WebProjection::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         self.local_projection =
             crate::projector::LocalSettings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         // Le profil de l'église a pu changer : l'écran d'accueil sera redessiné.
         self.welcome = None;
-        self.designs.tuned =
-            [self.tunings.subtitles.enabled, self.tunings.broadcast.enabled, self.tunings.lower_third.enabled];
+        self.designs.tuned = self.tunings.subtitles.enabled;
         // Les sous-titres sont recalculés avec leurs nouveaux réglages (capitales comprises).
         self.subtitles.cut_for = None;
-        // Les designs « 2.x » suivent les réglages : celui des sorties aussi.
-        if let Some(output) = self.designs.find(&self.output.id).and_then(crate::designs::Output::of) {
-            self.output = output;
-        }
         self.settings = loaded;
     }
 
-    /// Le fichier des designs choisis (sorties, lower third, sous-titres).
+    /// Le fichier du design choisi (les sous-titres).
     fn choices_file(&self) -> Option<PathBuf> {
         self.data_dir().map(|d| d.join("designs-choisis.json"))
     }
@@ -446,17 +406,7 @@ impl App {
         let Some(file) = self.choices_file() else { return };
         let choices = crate::designs::Choices::load(&file);
         let find = |id: &Option<String>| id.as_deref().and_then(|id| self.designs.find(id)).cloned();
-        let (output, lower_third, subtitles) =
-            (find(&choices.output), find(&choices.lower_third), find(&choices.subtitles));
-        if let Some(output) = output.as_ref().and_then(crate::designs::Output::of) {
-            self.output = output;
-        }
-        if let Some(Design { id, name, body: DesignBody::LowerThird(style), .. }) = lower_third {
-            self.lower_third.id = id;
-            self.lower_third.name = name;
-            self.lower_third.style = style;
-        }
-        if let Some(Design { id, name, body: DesignBody::Subtitles(style), .. }) = subtitles {
+        if let Some(Design { id, name, body: DesignBody::Subtitles(style), .. }) = find(&choices.subtitles) {
             self.subtitles.id = id;
             self.subtitles.name = name;
             self.subtitles.style = style;
@@ -466,11 +416,7 @@ impl App {
 
     fn save_choices(&self) {
         let Some(file) = self.choices_file() else { return };
-        let choices = crate::designs::Choices {
-            output: Some(self.output.id.clone()),
-            lower_third: Some(self.lower_third.id.clone()),
-            subtitles: Some(self.subtitles.id.clone()),
-        };
+        let choices = crate::designs::Choices { subtitles: Some(self.subtitles.id.clone()) };
         if let Err(e) = choices.save(&file) {
             po_core::journal::line(&format!("designs : choix non enregistré ({e})"));
         }
@@ -1298,23 +1244,25 @@ impl App {
             ui.label(RichText::new("PROJETER SUR").font(semibold(10.5)).color(FAINT));
             for screen in crate::screens::list() {
                 let projector = Projector::on(screen.clone());
+                // `None` : rien ; `Some(None)` : la salle ; `Some(Some(genre))` : une sortie HDMI.
                 let current = self.projectors.iter().find(|p| **p == projector).map(|p| p.kind);
-                let on = current == Some(po_web::ScreenKind::Room);
+                let on = current == Some(None);
                 if ui.add(egui::Button::selectable(on, &screen.label)).clicked() {
-                    if current.is_some_and(|k| k != po_web::ScreenKind::Room) {
-                        self.toggle_output(screen.clone(), po_web::ScreenKind::Room);
+                    if let Some(Some(kind)) = current {
+                        // Une sortie HDMI redevient la salle : on la ferme, puis on projette.
+                        self.toggle_output(screen.clone(), kind);
+                        self.toggle_projector(projector);
                     } else {
                         self.toggle_projector(projector);
                     }
                     ui.close();
                 }
-                // Une sortie HDMI de diffusion sur cet écran (vers un mélangeur vidéo).
+                // Une sortie HDMI sur cet écran (vers un mélangeur vidéo) : les sous-titres, ou le
+                // retour de scène.
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    for kind in
-                        [po_web::ScreenKind::Broadcast, po_web::ScreenKind::Subtitles, po_web::ScreenKind::Stage]
-                    {
-                        let on = current == Some(kind);
+                    for kind in [po_web::ScreenKind::Subtitles, po_web::ScreenKind::Stage] {
+                        let on = current == Some(Some(kind));
                         if ui.add(egui::Button::selectable(on, RichText::new(kind.label()).size(11.5))).clicked() {
                             self.toggle_output(screen.clone(), kind);
                             ui.close();
@@ -1972,7 +1920,6 @@ impl App {
                     self.sermons.focus_search = true;
                 }
                 Key2::Help => self.help = !self.help,
-                Key2::LowerThird => self.toggle_lower_third(),
                 Key2::Subtitles => self.toggle_subtitles(),
                 Key2::HdmiPattern => self.toggle_pattern(),
                 Key2::NextSection => {
@@ -2170,12 +2117,6 @@ impl App {
 
     // ── Habillage et sorties ────────────────────────────────────────────────────────────────────
 
-    /// L : affiche ou masque le lower third.
-    pub fn toggle_lower_third(&mut self) {
-        self.lower_third.toggle();
-        self.status = if self.lower_third.shown { "Lower third affiché".into() } else { "Lower third masqué".into() };
-    }
-
     /// S : affiche ou masque les sous-titres.
     pub fn toggle_subtitles(&mut self) {
         self.subtitles.shown = !self.subtitles.shown;
@@ -2196,12 +2137,12 @@ impl App {
     pub fn toggle_output(&mut self, screen: crate::screens::Screen, kind: po_web::ScreenKind) {
         let wanted = Projector::output(screen, kind);
         match self.projectors.iter().position(|p| *p == wanted) {
-            Some(i) if self.projectors[i].kind == kind => {
+            Some(i) if self.projectors[i].kind == Some(kind) => {
                 self.projectors.remove(i);
                 self.status = format!("Sortie fermée : {}", wanted.label());
             }
             Some(i) => {
-                self.projectors[i].kind = kind;
+                self.projectors[i].kind = Some(kind);
                 self.status = format!("Sortie : {}", wanted.label());
             }
             None => {
@@ -2213,7 +2154,7 @@ impl App {
 
     /// Les sorties HDMI ouvertes (hors salle).
     pub fn hdmi_outputs(&self) -> usize {
-        self.projectors.iter().filter(|p| p.kind != po_web::ScreenKind::Room).count()
+        self.projectors.iter().filter(|p| p.kind.is_some()).count()
     }
 
     fn apply_design(&mut self, action: DesignAction) {
@@ -2230,22 +2171,6 @@ impl App {
                     self.status = "Design appliqué au direct".into();
                 }
             }
-            DesignAction::Output(design) => {
-                if let Some(output) = crate::designs::Output::of(&design) {
-                    self.status = format!("Web, NDI et HDMI : « {} »", output.name);
-                    self.output = output;
-                    self.save_choices();
-                }
-            }
-            DesignAction::LowerThird(design) => {
-                if let po_design::library::DesignBody::LowerThird(style) = design.body {
-                    self.lower_third.id = design.id;
-                    self.lower_third.name = design.name.clone();
-                    self.lower_third.style = style;
-                    self.status = format!("Lower third : « {} »", design.name);
-                    self.save_choices();
-                }
-            }
             DesignAction::Subtitles(design) => {
                 if let po_design::library::DesignBody::Subtitles(style) = design.body {
                     self.subtitles.id = design.id;
@@ -2257,7 +2182,6 @@ impl App {
                     self.save_choices();
                 }
             }
-            DesignAction::ToggleLowerThird => self.toggle_lower_third(),
             DesignAction::ToggleSubtitles => self.toggle_subtitles(),
             DesignAction::StepSubtitle(delta) => {
                 self.subtitles.step(delta);
@@ -2418,7 +2342,6 @@ impl App {
     /// Les écrans Web suivent le direct : le slide, le suivant, le texte masqué, le déroulé et
     /// l'heure. Rien ne part si rien n'a changé.
     fn sync_web(&mut self) {
-        let now = Instant::now();
         // Les sous-titres du slide au direct (redécoupés quand il change).
         if let Some(slide) = self.live.as_ref().map(|l| l.program.slide())
             && self.subtitles.needs_cut(&slide)
@@ -2427,30 +2350,15 @@ impl App {
             self.subtitles.cut(&slide, chunks, self.subtitles_backwards);
             self.subtitles_backwards = false;
         }
-        let live = self.live.as_ref().map(|l| (l.program.slide(), l.program.title.clone()));
-        let text = self.lower_third.current_text(live.as_ref().map(|(s, t)| (s, t.as_str())));
-        let lower_third = (self.lower_third.visible(now) && !text.is_empty()).then(|| po_web::Overlay {
-            style: self.tunings.lower_third.apply_lower_third(&self.lower_third.style),
-            text,
-            shown: self.lower_third.shown,
-            since: self.lower_third.since,
-        });
         let subtitle = self.subtitles.current().map(|t| (self.subtitle_style(), t.to_string()));
         let next = self.live.as_ref().and_then(|l| l.program.slide_at(l.program.current() + 1));
-        // Le design choisi pour les sorties, avec les réglages de la diffusion (Réglages → Habillage),
-        // habille la diffusion (Web, NDI, HDMI). Les écrans Web de salle reprennent toujours la
-        // projection de la salle, ajustée par les réglages de la projection Web : un seul réglage à
-        // la source.
-        let broadcast = crate::designs::tuned_look(&self.tunings.broadcast, &self.output.look);
-        let room = self.web_projection.apply(&self.design);
+        // Les sorties Web, NDI et HDMI ne montrent que les sous-titres (avec leurs réglages de
+        // Réglages → Habillage) ; masqués avec le texte (B), et le retour de scène.
         let context = po_web::Context {
-            design: room,
-            broadcast,
             next,
             hidden: self.live_stage.hidden(),
             clock: chrono_now(),
             status: self.service_line(),
-            lower_third,
             subtitle,
         };
         self.hub.update(self.taken.take(), context);
@@ -2459,8 +2367,9 @@ impl App {
         let hdmi = self
             .projectors
             .iter()
-            .filter(|p| p.kind != po_web::ScreenKind::Room)
-            .map(|p| (p.kind, crate::projector::hdmi_size(p.render_size(), self.settings.hdmi.letterbox)))
+            .filter_map(|p| {
+                p.kind.map(|kind| (kind, crate::projector::hdmi_size(p.render_size(), self.settings.hdmi.letterbox)))
+            })
             .collect();
         let adjust = po_web::Adjust::from_settings(self.settings.hdmi.text_scale, self.settings.hdmi.offset_y);
         self.outputs.want(Wanted { ndi: self.ndi, hdmi, key: Some(self.hdmi_key), pattern: self.hdmi_pattern, adjust });
@@ -2512,8 +2421,6 @@ impl App {
             // Les designs choisis : la rubrique Habillage part d'eux et les montre en aperçu.
             self.settings_view.dressing = Some(crate::settings_page::Dressing {
                 subtitles: (self.subtitles.name.clone(), self.subtitles.style.clone()),
-                broadcast: (self.output.name.clone(), self.output.look.clone()),
-                lower_third: (self.lower_third.name.clone(), self.lower_third.style.clone()),
             });
             let current = self.settings.clone();
             for action in self.settings_view.ui(ui, &current) {
@@ -2553,8 +2460,8 @@ impl App {
                         let url = self
                             .web
                             .as_ref()
-                            .and_then(|w| w.local_url("/ecran/diffusion"))
-                            .unwrap_or_else(|| "http://127.0.0.1:8080/ecran/diffusion".into());
+                            .and_then(|w| w.local_url("/ecran/sous-titres"))
+                            .unwrap_or_else(|| "http://127.0.0.1:8080/ecran/sous-titres".into());
                         self.obs.create_source(&scene, &url);
                     }
                     crate::settings_page::SettingsAction::UpdateCheck => self.check_update(false),
@@ -2589,8 +2496,7 @@ impl App {
                 .unwrap_or_else(crate::designs::sample_slide);
             let ndi = (self.ndi, self.outputs.ndi_status(), self.outputs.ndi_receivers());
             let hdmi = self.hdmi_outputs();
-            let output = self.output.clone();
-            let actions = self.designs.ui(ui, &mut self.lower_third, &mut self.subtitles, ndi, hdmi, &sample, &output);
+            let actions = self.designs.ui(ui, &mut self.subtitles, ndi, hdmi, &sample);
             for action in actions {
                 self.apply_design(action);
             }
@@ -2766,7 +2672,7 @@ impl App {
         ui.painter().rect_filled(line.shrink2(vec2(6.0, 0.0)), CornerRadius::ZERO, BORDER);
         ui.add_space(6.0);
         let extra = [
-            (Page::Designs, Icon::SwatchBook, "Designs, lower thirds, sous-titres, NDI et HDMI (Ctrl+7)"),
+            (Page::Designs, Icon::SwatchBook, "Designs, sous-titres, NDI et HDMI (Ctrl+7)"),
             (Page::Settings, Icon::Settings, "Réglages, sauvegardes, contrôle avant culte (Ctrl+8)"),
             (Page::Media, Icon::Image, "Médias : le diaporama d'un dossier d'images (Ctrl+9)"),
             (Page::Search, Icon::Search, "Chercher dans la Bible, les prédications, l'Exposé et les livres (Ctrl+K)"),
