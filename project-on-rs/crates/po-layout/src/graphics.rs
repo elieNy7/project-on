@@ -243,8 +243,13 @@ fn subtitle_pad(look: SubtitleLook, size: f32) -> (f32, f32) {
         SubtitleLook::Cinema => (0.0, 0.2 * size),
         SubtitleLook::SideBar => (0.75 * size, 0.36 * size),
         SubtitleLook::Pill => (1.0 * size, 0.32 * size),
-        SubtitleLook::Glass => (0.85 * size, 0.4 * size),
-        SubtitleLook::Transparent | SubtitleLook::Outline => (0.0, 0.0),
+        SubtitleLook::Glass | SubtitleLook::Framed => (0.85 * size, 0.4 * size),
+        SubtitleLook::Gradient => (0.8 * size, 0.38 * size),
+        SubtitleLook::Tag => (0.7 * size, 0.3 * size),
+        SubtitleLook::FadedBand => (0.0, 0.42 * size),
+        // Le souligné : de la place sous le texte pour son trait.
+        SubtitleLook::Underline => (0.0, 0.3 * size),
+        SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => (0.0, 0.0),
     }
 }
 
@@ -258,7 +263,22 @@ pub fn layout_subtitle(fonts: &mut Fonts, text: &str, style: &SubtitleStyle, wid
 /// L'écart entre le texte et la référence, à la taille `size` : plus large avec un filet entre
 /// les deux.
 fn reference_gap(style: &SubtitleStyle, size: f32) -> f32 {
-    if subtitle_rule(style) { 0.6 * size } else { 0.3 * size }
+    match style.look {
+        SubtitleLook::Tag => 0.18 * size,
+        SubtitleLook::Underline => 0.5 * size,
+        _ if subtitle_rule(style) => 0.6 * size,
+        _ => 0.3 * size,
+    }
+}
+
+/// Les marges de la boîte à part de la référence (boîtes par ligne, étiquette) ; aucune : la
+/// référence est dans la boîte du texte, ou sans boîte.
+fn reference_box_pad(look: SubtitleLook, size: f32) -> Option<(f32, f32)> {
+    match look {
+        SubtitleLook::BoxPerLine | SubtitleLook::Highlight => Some(subtitle_pad(look, size)),
+        SubtitleLook::Tag => Some((0.34 * size, 0.1 * size)),
+        _ => None,
+    }
 }
 
 /// Un filet court entre le texte et la référence (la bande pleine largeur l'a en haut, le filet
@@ -267,13 +287,15 @@ fn subtitle_rule(style: &SubtitleStyle) -> bool {
     style.accent.is_some()
         && !matches!(
             style.look,
-            SubtitleLook::Bar | SubtitleLook::BoxPerLine | SubtitleLook::Highlight | SubtitleLook::SideBar
+            SubtitleLook::Bar
+                | SubtitleLook::BoxPerLine
+                | SubtitleLook::Highlight
+                | SubtitleLook::SideBar
+                | SubtitleLook::Framed
+                | SubtitleLook::Gradient
+                | SubtitleLook::Underline
+                | SubtitleLook::Tag
         )
-}
-
-/// Une boîte derrière chaque ligne (et la référence), plutôt qu'une seule autour du bloc.
-fn per_line(look: SubtitleLook) -> bool {
-    matches!(look, SubtitleLook::BoxPerLine | SubtitleLook::Highlight)
 }
 
 /// [`layout_subtitle`], avec la **référence** du slide (« Jean 3:16 », « 47-0412 · E-12 ») en
@@ -295,7 +317,6 @@ pub fn layout_subtitle_with_reference(
         return graphic;
     }
     let reference = po_text::py::strip(reference).to_string();
-    let boxes = per_line(style.look);
     let k = height / 1080.0;
     let ref_scale = style.reference_scale.clamp(0.3, 1.0);
     let (family, mut size, spacing) = scaled_font(fonts, &style.font, k);
@@ -316,9 +337,9 @@ pub fn layout_subtitle_with_reference(
         if reference.is_empty() {
             return 0.0;
         }
-        let pad_y = subtitle_pad(style.look, size).1;
+        let rpy = reference_box_pad(style.look, size).map_or(0.0, |p| p.1);
         let r = fonts.qt_metrics(&family, style.font.weight, (size * ref_scale).max(10.0 * k));
-        r.height as f32 + reference_gap(style, size) + if boxes { 2.0 * pad_y } else { 0.0 }
+        r.height as f32 + reference_gap(style, size) + 2.0 * rpy
     };
     let mut lines;
     loop {
@@ -367,9 +388,21 @@ pub fn layout_subtitle_with_reference(
         fonts.qt_advance(&reference, &family, style.font.weight, ref_size, ref_spacing)
     };
     let gap = reference_gap(style, size);
-    let ref_top = top + pad_y + text_h + gap + if boxes { 2.0 * pad_y } else { 0.0 };
+    // Une référence dans sa propre boîte commence sous la boîte du texte et sa marge.
+    let ref_pad = reference_box_pad(style.look, size);
+    let ref_top = top + pad_y + text_h + gap + ref_pad.map_or(0.0, |(_, rpy)| pad_y + rpy);
+    // La boîte de la référence : de la largeur de son texte, accrochée comme lui.
+    let ref_box = |(rpx, rpy): (f32, f32)| -> [f32; 4] {
+        let x = match anchor {
+            TextAnchor::Start => tx - rpx,
+            TextAnchor::Middle => tx - ref_w / 2.0 - rpx,
+            TextAnchor::End => tx - ref_w - rpx,
+        };
+        [x, ref_top - rpy, ref_w + 2.0 * rpx, rm.height as f32 + 2.0 * rpy]
+    };
+    let text_widest = widths.iter().copied().fold(0.0, f32::max);
     let widest = widths.iter().copied().fold(ref_w, f32::max);
-    graphic.rect = if style.look == SubtitleLook::Bar {
+    graphic.rect = if matches!(style.look, SubtitleLook::Bar | SubtitleLook::FadedBand) {
         [0.0, top, width, block_h]
     } else if style.look == SubtitleLook::Cinema {
         // Le dégradé déborde du texte et rejoint le bord de l'image (en haut ou en bas).
@@ -496,7 +529,80 @@ pub fn layout_subtitle_with_reference(
                 });
             }
         }
-        SubtitleLook::Transparent | SubtitleLook::Outline => {}
+        SubtitleLook::Framed => {
+            // Le liseré : la boîte dorée, et la boîte sombre posée dessus, un peu plus petite.
+            let [x, y, w, h] = graphic.rect;
+            let radius = (0.16 * size).max(4.0 * k);
+            let t = (0.05 * size).max(2.0 * k).round();
+            if let Some(color) = style.accent {
+                graphic.backing.push(Item::Rect { x, y, w, h, radius, color });
+            }
+            let inner = [x + t, y + t, w - 2.0 * t, h - 2.0 * t];
+            graphic.backing.push(Item::Rect {
+                x: inner[0],
+                y: inner[1],
+                w: inner[2],
+                h: inner[3],
+                radius: (radius - t).max(0.0),
+                color: style.box_color,
+            });
+        }
+        SubtitleLook::Gradient => {
+            let [x, y, w, h] = graphic.rect;
+            let to = style.accent.unwrap_or(style.box_color);
+            graphic.backing.push(Item::LinearGradient {
+                x,
+                y,
+                w,
+                h,
+                from: [x, y],
+                to: [x + w, y + h],
+                stops: vec![Stop { at: 0.0, color: style.box_color }, Stop { at: 1.0, color: to }],
+            });
+        }
+        SubtitleLook::FadedBand => {
+            let [x, y, w, h] = graphic.rect;
+            let clear = style.box_color.with_alpha(0.0);
+            let stops = vec![
+                Stop { at: 0.0, color: clear },
+                Stop { at: 0.25, color: style.box_color },
+                Stop { at: 0.75, color: style.box_color },
+                Stop { at: 1.0, color: clear },
+            ];
+            graphic.backing.push(Item::LinearGradient { x, y, w, h, from: [x, y], to: [x + w, y], stops });
+        }
+        SubtitleLook::Tag => {
+            // La boîte du texte seul, et l'étiquette de la référence dessous, toute ronde.
+            let w = text_widest + 2.0 * pad_x;
+            let radius = (0.14 * size).max(4.0 * k);
+            graphic.backing.push(Item::Rect {
+                x: box_x(text_widest),
+                y: top,
+                w,
+                h: text_h + 2.0 * pad_y,
+                radius,
+                color: style.box_color,
+            });
+            if let (Some(pad), false) = (ref_pad, reference.is_empty()) {
+                let [x, y, w, h] = ref_box(pad);
+                let color = style.accent.unwrap_or(style.box_color);
+                graphic.backing.push(Item::Rect { x, y, w, h, radius: h / 2.0, color });
+            }
+        }
+        SubtitleLook::Underline => {
+            // Le trait sous le texte, de la largeur de sa plus longue ligne.
+            if let Some(color) = style.accent {
+                let t = (0.08 * size).max(2.0 * k).round();
+                let x = match anchor {
+                    TextAnchor::Start => tx,
+                    TextAnchor::Middle => tx - text_widest / 2.0,
+                    TextAnchor::End => tx - text_widest,
+                };
+                let y = (top + pad_y + text_h + 0.12 * size).round();
+                graphic.backing.push(Item::Rect { x, y, w: text_widest, h: t, radius: t / 2.0, color });
+            }
+        }
+        SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => {}
     }
     // Le filet court entre le texte et la référence, aligné comme eux.
     if let Some(color) = style.accent.filter(|_| subtitle_rule(style) && !reference.is_empty()) {
@@ -826,6 +932,40 @@ mod tests {
         let glass = lay(SubtitleLook::Glass);
         assert_eq!(glass.backing.len(), 3);
         assert!(matches!(glass.backing[1], Item::LinearGradient { .. }));
+        // Néon : le texte seul, auréolé d'or.
+        let neon = lay(SubtitleLook::Neon);
+        assert!(neon.backing.is_empty() && neon.lines[0].0.shadow.is_some_and(|s| s.color.0[0] > 200));
+        // Cadre doré : le liseré, puis la boîte posée dessus.
+        let framed = lay(SubtitleLook::Framed);
+        let (Item::Rect { w: outer, .. }, Item::Rect { w: inner, .. }) = (&framed.backing[0], &framed.backing[1])
+        else {
+            panic!("deux boîtes")
+        };
+        assert!(inner < outer);
+        // Dégradé et bande fondue : des dégradés, la bande sur toute la largeur.
+        assert!(matches!(lay(SubtitleLook::Gradient).backing[..], [Item::LinearGradient { .. }]));
+        let faded = lay(SubtitleLook::FadedBand);
+        assert!(matches!(faded.backing[..], [Item::LinearGradient { .. }]));
+        assert_eq!((faded.rect[0], faded.rect[2]), (0.0, 1920.0));
+        // Souligné : un trait sous la dernière ligne.
+        let under = lay(SubtitleLook::Underline);
+        let Item::Rect { y, .. } = under.backing[0] else { panic!("un trait") };
+        assert!(y > under.lines.last().unwrap().0.baseline);
+        // Étiquette : la boîte du texte, et l'étiquette de la référence sous elle.
+        let tagged = layout_subtitle_with_reference(
+            &mut fonts,
+            text,
+            "Matthieu 6:10",
+            &SubtitleStyle::new(SubtitleLook::Tag),
+            1920.0,
+            1080.0,
+        );
+        let (Item::Rect { y: box_y, h: box_h, .. }, Item::Rect { y: tag_y, .. }) =
+            (&tagged.backing[0], &tagged.backing[1])
+        else {
+            panic!("deux boîtes")
+        };
+        assert!(tag_y > &(box_y + box_h), "l'étiquette sous la boîte");
         // En haut, le fondu cinéma part du haut de l'image.
         let mut top = SubtitleStyle::new(SubtitleLook::Cinema);
         top.position = BandPosition::Top;
@@ -853,7 +993,7 @@ mod tests {
                 assert!(x >= -0.5 && x + w <= 1920.5, "{look:?} hors écran : {:?}", g.rect);
             }
             assert!(left.lines[0].0.x < 1920.0 * 0.25 && right.lines[0].0.x > 1920.0 * 0.75, "{look:?}");
-            if !matches!(look, SubtitleLook::Bar | SubtitleLook::Cinema) {
+            if !matches!(look, SubtitleLook::Bar | SubtitleLook::Cinema | SubtitleLook::FadedBand) {
                 assert!(left.rect[0] < center.rect[0] && center.rect[0] < right.rect[0], "{look:?}");
             }
             assert_eq!(center.lines[1].0.color, SubtitleStyle::new(look).reference_color(), "{look:?}");

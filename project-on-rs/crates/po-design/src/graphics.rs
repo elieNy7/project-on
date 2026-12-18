@@ -424,10 +424,22 @@ pub enum SubtitleLook {
     Highlight,
     /// Une boîte de verre fumé, arrondie, avec un reflet en haut.
     Glass,
+    /// Le texte seul, auréolé d'une lueur dorée.
+    Neon,
+    /// Une boîte sombre cernée d'un liseré doré.
+    Framed,
+    /// Une boîte en dégradé de deux couleurs (bleu vers violet).
+    Gradient,
+    /// Le texte seul, souligné d'un trait doré de sa largeur.
+    Underline,
+    /// Une bande sombre qui s'efface vers les deux côtés de l'image.
+    FadedBand,
+    /// Une boîte sombre pour le texte, et la référence dans une étiquette dorée dessous.
+    Tag,
 }
 
 impl SubtitleLook {
-    pub const ALL: [SubtitleLook; 11] = [
+    pub const ALL: [SubtitleLook; 17] = [
         SubtitleLook::Transparent,
         SubtitleLook::Translucent,
         SubtitleLook::Outline,
@@ -439,6 +451,12 @@ impl SubtitleLook {
         SubtitleLook::Light,
         SubtitleLook::Highlight,
         SubtitleLook::Glass,
+        SubtitleLook::Neon,
+        SubtitleLook::Framed,
+        SubtitleLook::Gradient,
+        SubtitleLook::Underline,
+        SubtitleLook::FadedBand,
+        SubtitleLook::Tag,
     ];
 
     pub fn label(self) -> &'static str {
@@ -454,12 +472,21 @@ impl SubtitleLook {
             SubtitleLook::Light => "Clair",
             SubtitleLook::Highlight => "Surligneur",
             SubtitleLook::Glass => "Verre fumé",
+            SubtitleLook::Neon => "Néon",
+            SubtitleLook::Framed => "Cadre doré",
+            SubtitleLook::Gradient => "Dégradé",
+            SubtitleLook::Underline => "Souligné",
+            SubtitleLook::FadedBand => "Bande fondue",
+            SubtitleLook::Tag => "Étiquette",
         }
     }
 
     /// Une boîte ou une bande derrière le texte (sa couleur compte).
     pub fn has_box(self) -> bool {
-        !matches!(self, SubtitleLook::Transparent | SubtitleLook::Outline)
+        !matches!(
+            self,
+            SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon | SubtitleLook::Underline
+        )
     }
 
     /// Du texte foncé sur une boîte claire ou colorée : changer d'apparence vers ou depuis
@@ -521,7 +548,11 @@ impl SubtitleStyle {
             SubtitleLook::Glass => font.shadow = Some((Rgba::new(0, 0, 0, 120), 6.0)),
             SubtitleLook::Light | SubtitleLook::Highlight => font.color = INK,
             SubtitleLook::Translucent | SubtitleLook::BoxPerLine | SubtitleLook::Bar => {}
+            // La lueur : l'ombre du texte, dorée et large.
+            SubtitleLook::Neon => font.shadow = Some((GOLD.with_alpha(0.85), 18.0)),
+            SubtitleLook::Underline => font.shadow = Some((Rgba::new(0, 0, 0, 200), 10.0)),
             SubtitleLook::SideBar | SubtitleLook::Pill => {}
+            SubtitleLook::Framed | SubtitleLook::Gradient | SubtitleLook::FadedBand | SubtitleLook::Tag => {}
         }
         // Le bleu nuit et l'or de Project-On : une boîte sombre et douce, la référence et le filet
         // dorés. Sans boîte, la référence reste blanche (plus lisible sur la vidéo).
@@ -533,12 +564,19 @@ impl SubtitleStyle {
             SubtitleLook::Light => Rgba::new(250, 248, 242, 240),
             SubtitleLook::Highlight => GOLD.with_alpha(0.96),
             SubtitleLook::Glass => Rgba::new(24, 32, 56, 150),
+            SubtitleLook::Framed => Rgba::new(12, 16, 26, 238),
+            SubtitleLook::Gradient => Rgba::new(30, 58, 138, 230),
+            SubtitleLook::FadedBand => Rgba::new(6, 10, 18, 215),
+            SubtitleLook::Tag => Rgba::new(10, 14, 22, 215),
             _ => Rgba::new(10, 14, 22, 175),
         };
         let reference_color = match look {
             SubtitleLook::Light => Some(Rgba::rgb(0x8a, 0x64, 0x1c)),
             SubtitleLook::Highlight => Some(INK),
-            SubtitleLook::Cinema => None,
+            SubtitleLook::Cinema | SubtitleLook::Underline => None,
+            SubtitleLook::Neon => Some(GOLD),
+            SubtitleLook::Gradient => Some(Rgba::new(255, 255, 255, 225)),
+            SubtitleLook::Tag => Some(INK),
             _ => look.has_box().then_some(GOLD),
         };
         let accent = match look {
@@ -546,6 +584,10 @@ impl SubtitleStyle {
                 Some(GOLD.with_alpha(0.9))
             }
             SubtitleLook::Light => Some(Rgba::rgb(0xc8, 0x95, 0x3a)),
+            // Le liseré du cadre, le trait souligné, l'étiquette de la référence.
+            SubtitleLook::Framed | SubtitleLook::Underline | SubtitleLook::Tag => Some(GOLD),
+            // La seconde couleur du dégradé.
+            SubtitleLook::Gradient => Some(Rgba::new(124, 58, 237, 230)),
             _ => None,
         };
         SubtitleStyle {
@@ -606,6 +648,12 @@ pub fn builtin_subtitles() -> Vec<(&'static str, &'static str, SubtitleStyle)> {
                 SubtitleLook::Light => "st-clair",
                 SubtitleLook::Highlight => "st-surligneur",
                 SubtitleLook::Glass => "st-verre-fume",
+                SubtitleLook::Neon => "st-neon",
+                SubtitleLook::Framed => "st-cadre-dore",
+                SubtitleLook::Gradient => "st-degrade",
+                SubtitleLook::Underline => "st-souligne",
+                SubtitleLook::FadedBand => "st-bande-fondue",
+                SubtitleLook::Tag => "st-etiquette",
             };
             (id, look.label(), SubtitleStyle::new(look))
         })
