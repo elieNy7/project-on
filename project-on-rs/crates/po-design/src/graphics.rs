@@ -507,6 +507,15 @@ fn reference_scale() -> f32 {
     REFERENCE_SCALE
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// L'entrée des sous-titres d'un nouveau slide : aucune par défaut (ils changent d'un coup).
+pub fn no_entrance() -> crate::Animation {
+    crate::Animation { kind: crate::AnimationKind::None, duration_ms: 400, direction: Direction::Up }
+}
+
 /// Le style des sous-titres. Les champs ajoutés après la 3.0.1 ont une valeur par défaut : les
 /// designs enregistrés avant (« Mes designs ») se lisent toujours, avec leur apparence d'alors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -534,6 +543,12 @@ pub struct SubtitleStyle {
     /// Le filet : entre le texte et la référence, ou en haut de la bande pleine largeur.
     #[serde(default)]
     pub accent: Option<Rgba>,
+    /// La référence du slide (« Jean 3:16 ») en petit sous le texte.
+    #[serde(default = "yes")]
+    pub show_reference: bool,
+    /// L'entrée des sous-titres quand un slide passe au direct : aucune, fondu ou glissement.
+    #[serde(default = "no_entrance")]
+    pub entrance: crate::Animation,
 }
 
 impl SubtitleStyle {
@@ -603,6 +618,8 @@ impl SubtitleStyle {
             reference_color,
             reference_scale: REFERENCE_SCALE,
             accent,
+            show_reference: true,
+            entrance: no_entrance(),
         }
     }
 

@@ -450,3 +450,27 @@ fn an_hdmi_output_can_enlarge_and_move_the_subtitles() {
     assert!(top_of_text(&moved) + 25 < top_of_text(&plain), "décalé vers le haut");
     assert_eq!(Adjust::from_settings(500, -900), Adjust { scale: 1.8, offset_y: -300.0 });
 }
+
+#[test]
+fn the_subtitles_fade_in_then_stay_still() {
+    use po_design::AnimationKind;
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
+    let hub = hub();
+    let mut style = SubtitleStyle::new(SubtitleLook::Translucent);
+    style.entrance.kind = AnimationKind::Slide;
+    style.entrance.duration_ms = 400;
+    let context = Context { subtitle: Some((style, "Que ton règne vienne".into())), ..context() };
+    hub.update(Some(scripture()), context);
+    let program = hub.program();
+    // Au début : un groupe à moitié transparent, un peu plus bas, redessiné à 30 images par seconde.
+    let (list, next) = hub.layout_at(&program, ScreenKind::Subtitles, 1920.0, 1080.0, program.at);
+    let Some(Item::Group(group)) = list.items.first() else { panic!("un groupe pendant l'entrée") };
+    assert!(group.opacity < 0.1 && group.dy > 0.0);
+    assert_eq!(next, Some(Duration::from_millis(33)));
+    // Après l'entrée : les sous-titres immobiles, plus rien à redessiner.
+    let later = program.at + Duration::from_millis(500);
+    let (list, next) = hub.layout_at(&program, ScreenKind::Subtitles, 1920.0, 1080.0, later);
+    assert!(list.text_lines().any(|l| l.text.contains("règne")));
+    assert!(!list.items.iter().any(|i| matches!(i, Item::Group(_))));
+    assert_eq!(next, None);
+}

@@ -114,6 +114,41 @@ impl Program {
     }
 }
 
+/// Une image à 30 images par seconde pendant l'entrée des sous-titres.
+const ENTRANCE_TICK: Duration = Duration::from_millis(33);
+
+/// Les sous-titres à l'instant `now` de leur entrée (depuis `since`, le passage au direct) : le
+/// groupe à dessiner et quand redessiner ; `None` : pas d'entrée, ou elle est finie.
+fn entrance(
+    style: &SubtitleStyle,
+    list: &DisplayList,
+    since: Instant,
+    now: Instant,
+    height: f32,
+) -> Option<(po_layout::Group, Duration)> {
+    use po_design::AnimationKind;
+    let animation = style.entrance;
+    if animation.kind == AnimationKind::None || animation.duration_ms == 0 || list.items.is_empty() {
+        return None;
+    }
+    let duration = Duration::from_millis(u64::from(animation.duration_ms));
+    let elapsed = now.saturating_duration_since(since);
+    if elapsed >= duration {
+        return None;
+    }
+    let t = elapsed.as_secs_f32() / duration.as_secs_f32();
+    // Une arrivée douce : rapide au début, posée à la fin.
+    let p = 1.0 - (1.0 - t).powi(3);
+    let mut group = po_layout::Group::plain(list.items.clone());
+    group.opacity = p;
+    if animation.kind == AnimationKind::Slide {
+        // Le glissement vient du bord le plus proche : du bas pour des sous-titres en bas.
+        let rise = 0.04 * height * (1.0 - p);
+        group.dy = if style.position == po_design::BandPosition::Top { -rise } else { rise };
+    }
+    Some((group, ENTRANCE_TICK))
+}
+
 /// Un fichier de police servi aux navigateurs.
 struct FontFace {
     family: String,
@@ -291,19 +326,20 @@ impl Hub {
         self.layout_at(program, kind, width, height, Instant::now()).0
     }
 
-    /// La liste d'affichage à l'instant `now`, et quand la redessiner (jamais : rien ne bouge seul).
+    /// La liste d'affichage à l'instant `now`, et quand la redessiner (pendant l'entrée des
+    /// sous-titres).
     pub fn layout_at(
         &self,
         program: &Program,
         kind: ScreenKind,
         width: f32,
         height: f32,
-        _now: Instant,
+        now: Instant,
     ) -> (DisplayList, Option<Duration>) {
         // Un fil qui a paniqué en tenant le verrou ne doit pas éteindre les écrans.
         let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
         let c = &program.context;
-        let next: Option<Duration> = None;
+        let mut next: Option<Duration> = None;
         let list = match kind {
             ScreenKind::Subtitles => {
                 let mut list = DisplayList::blank(width, height, Rgba::TRANSPARENT);
@@ -313,6 +349,12 @@ impl Hub {
                     let graphic = layout_subtitle_with_reference(&mut fonts, text, reference, style, width, height);
                     list.stage = graphic.rect;
                     list.items = graphic.items();
+                    // L'entrée d'un nouveau slide (fondu ou glissement), la même sur le Web, en NDI
+                    // et en HDMI : une image toutes les 33 ms jusqu'à la fin.
+                    if let Some((group, again)) = entrance(style, &list, program.at, now, height) {
+                        list.items = vec![Item::Group(group)];
+                        next = Some(again);
+                    }
                 }
                 list
             }

@@ -316,7 +316,8 @@ pub fn layout_subtitle_with_reference(
     if text.is_empty() {
         return graphic;
     }
-    let reference = po_text::py::strip(reference).to_string();
+    // La référence, sauf si le style la cache.
+    let reference = if style.show_reference { po_text::py::strip(reference).to_string() } else { String::new() };
     let k = height / 1080.0;
     let ref_scale = style.reference_scale.clamp(0.3, 1.0);
     let (family, mut size, spacing) = scaled_font(fonts, &style.font, k);
@@ -966,6 +967,11 @@ mod tests {
             panic!("deux boîtes")
         };
         assert!(tag_y > &(box_y + box_h), "l'étiquette sous la boîte");
+        // La référence peut être cachée.
+        let mut hidden_reference = SubtitleStyle::new(SubtitleLook::Translucent);
+        hidden_reference.show_reference = false;
+        let g = layout_subtitle_with_reference(&mut fonts, text, "Jean 3:16", &hidden_reference, 1920.0, 1080.0);
+        assert!(g.lines.iter().all(|(l, _)| l.text != "Jean 3:16"));
         // En haut, le fondu cinéma part du haut de l'image.
         let mut top = SubtitleStyle::new(SubtitleLook::Cinema);
         top.position = BandPosition::Top;

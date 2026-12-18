@@ -1207,17 +1207,10 @@ fn tuning_ui(
                     ui,
                     |ui| {
                         for look in SubtitleLook::ALL {
-                            if ui.selectable_label(t.look == look, look.label()).clicked() && t.look != look {
-                                // La boîte et la couleur de référence de la nouvelle apparence ; la
-                                // police, la taille et la place restent.
-                                let fresh = Tuning::of_subtitles(&SubtitleStyle::new(look));
-                                // Texte foncé sur boîte claire (ou l'inverse) : sa couleur suit.
-                                if t.look.dark_text() != look.dark_text() {
-                                    t.color = fresh.color;
-                                }
-                                t.look = look;
-                                t.background = fresh.background;
-                                t.second_color = fresh.second_color;
+                            if ui.selectable_label(t.look == look, look.label()).clicked() {
+                                // La boîte, la référence, le contour, l'ombre et l'accent du nouveau
+                                // style ; la police, la taille et la place restent.
+                                t.set_subtitle_look(look);
                             }
                         }
                     },
@@ -1269,6 +1262,7 @@ fn tuning_ui(
                 ],
             );
         });
+        fine_subtitle_settings(ui, &mut t, &base.subtitles.1);
     });
     if tuning.enabled {
         if t != *tuning {
@@ -1288,6 +1282,98 @@ fn tuning_ui(
                 .color(FAINT),
         );
     }
+}
+
+/// Les réglages fins des sous-titres (place, lignes, lettres, contour, ombre, référence, accent,
+/// entrée). Chaque valeur part de celle du design (`design`) tant qu'elle n'est pas réglée.
+fn fine_subtitle_settings(ui: &mut Ui, t: &mut Tuning, design: &SubtitleStyle) {
+    use po_design::AnimationKind;
+    let f = &mut t.subtitle;
+    let from = po_design::tuning::SubtitleTuning::of(design);
+    ui.add_space(6.0);
+    ui.label(RichText::new("PLACE ET LIGNES").font(semibold(10.5)).color(FAINT));
+    row(ui, "Largeur utile (% de l'écran)", |ui| {
+        let mut v = f.width.or(from.width).unwrap_or(80.0);
+        if ui.add(egui::Slider::new(&mut v, 30.0..=100.0).integer()).changed() {
+            f.width = Some(v);
+        }
+    });
+    row(ui, "Marge du bord (% de la hauteur)", |ui| {
+        let mut v = f.margin.or(from.margin).unwrap_or(7.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=25.0).step_by(0.5)).changed() {
+            f.margin = Some(v);
+        }
+    });
+    row(ui, "Lignes à pleine taille", |ui| {
+        let mut v = f.max_lines.or(from.max_lines).unwrap_or(2);
+        if ui.add(egui::Slider::new(&mut v, 1..=3)).changed() {
+            f.max_lines = Some(v);
+        }
+    });
+    row(ui, "Interligne", |ui| {
+        let mut v = f.line_height.or(from.line_height).unwrap_or(1.25);
+        if ui.add(egui::Slider::new(&mut v, 1.0..=2.0).step_by(0.05)).changed() {
+            f.line_height = Some(v);
+        }
+    });
+    row(ui, "Espacement des lettres (px)", |ui| {
+        let mut v = f.letter_spacing.or(from.letter_spacing).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, -4.0..=20.0).step_by(0.5)).changed() {
+            f.letter_spacing = Some(v);
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("LETTRES ET DÉTAILS").font(semibold(10.5)).color(FAINT));
+    row(ui, "Contour des lettres (px, 0 : aucun)", |ui| {
+        let mut v = f.outline.or(from.outline).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=12.0).step_by(0.5)).changed() {
+            f.outline = Some(v);
+        }
+    });
+    row(ui, "Ombre des lettres (flou, 0 : aucune)", |ui| {
+        let mut v = f.shadow.or(from.shadow).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=40.0).integer()).changed() {
+            f.shadow = Some(v);
+        }
+    });
+    row(ui, "Référence sous le texte", |ui| {
+        let mut v = f.show_reference.or(from.show_reference).unwrap_or(true);
+        if ui.checkbox(&mut v, "Afficher « Jean 3:16 », le cantique ou la prédication").changed() {
+            f.show_reference = Some(v);
+        }
+    });
+    row(ui, "Accent (filet, liseré, étiquette)", |ui| {
+        let current = f.accent.or(from.accent).flatten();
+        let mut on = current.is_some();
+        if ui.checkbox(&mut on, "").changed() {
+            f.accent = Some(on.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e)));
+        }
+        if let Some(mut color) = current
+            && rgba_alpha_edit(ui, &mut color)
+        {
+            f.accent = Some(Some(color));
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("ENTRÉE D'UN NOUVEAU SLIDE").font(semibold(10.5)).color(FAINT));
+    row(ui, "Animation", |ui| {
+        let mut v = f.entrance.or(from.entrance).unwrap_or(AnimationKind::None);
+        let before = v;
+        widgets::segmented(
+            ui,
+            &mut v,
+            &[(AnimationKind::None, "Aucune"), (AnimationKind::Fade, "Fondu"), (AnimationKind::Slide, "Glissement")],
+        );
+        if v != before {
+            f.entrance = Some(v);
+        }
+    });
+    row(ui, "Durée de l'entrée (ms)", |ui| {
+        let mut v = f.entrance_ms.or(from.entrance_ms).unwrap_or(400);
+        if ui.add(egui::Slider::new(&mut v, 100..=2000).step_by(50.0)).changed() {
+            f.entrance_ms = Some(v);
+        }
+    });
 }
 
 /// Slides : le découpage des longs textes et des strophes.
