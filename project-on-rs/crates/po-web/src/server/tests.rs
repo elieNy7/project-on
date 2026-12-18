@@ -79,7 +79,13 @@ async fn get(addr: SocketAddr, path: &str, cookie: Option<&str>) -> String {
 }
 
 fn context() -> Context {
-    Context { clock: "10:42".into(), ..Context::default() }
+    Context::default()
+}
+
+/// Le contexte avec un sous-titre affiché.
+fn subtitled(text: &str) -> Context {
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
+    Context { subtitle: Some((SubtitleStyle::new(SubtitleLook::Translucent), text.into())), ..context() }
 }
 
 fn scripture() -> Slide {
@@ -90,20 +96,20 @@ fn scripture() -> Slide {
 async fn screens_receive_the_live_slide_at_their_own_size_and_after_reconnecting() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    hub.publish(Slide::new("Premier", "", SlideSource::Custom), RoomDesign::default());
+    hub.update(Some(Slide::new("Premier", "", SlideSource::Custom)), subtitled("Premier"));
 
-    // Deux écrans de tailles différentes.
+    // Deux écrans de tailles différentes ; l'ancienne adresse de la salle mène aux sous-titres.
     let (mut wide, hello) = open(server.addr, "salle", 1920, 1080).await;
     assert_eq!(
         hello,
         ServerMessage::Hello {
             version: PROTOCOL_VERSION,
             screen: "salle".into(),
-            kind: "salle".into(),
-            transparent: false
+            kind: "sous-titres".into(),
+            transparent: true
         }
     );
-    let (mut square, _) = open(server.addr, "salle", 1024, 768).await;
+    let (mut square, _) = open(server.addr, "sous-titres", 1024, 768).await;
     let frame = next_frame(&mut wide).await;
     assert_eq!((frame.seq, frame.list.width, frame.list.height), (1, 1920.0, 1080.0));
     let frame = next_frame(&mut square).await;
@@ -112,11 +118,11 @@ async fn screens_receive_the_live_slide_at_their_own_size_and_after_reconnecting
 
     // Un changement du direct arrive vite chez les deux.
     let sent = Instant::now();
-    let seq = hub.publish(scripture(), RoomDesign::default());
+    let seq = hub.update(Some(scripture()), subtitled("Car Dieu a tant aimé le monde"));
     let frame = next_frame(&mut wide).await;
     assert_eq!(frame.seq, seq);
     assert!(frame.list.text_lines().any(|l| l.text.contains("Dieu")));
-    assert_eq!(frame.animation, Some(RoomDesign::default().animation));
+    assert_eq!(frame.animation, None, "les sous-titres changent sans transition");
     assert_eq!(next_frame(&mut square).await.seq, seq);
     assert!(sent.elapsed() < Duration::from_millis(500));
 
@@ -126,7 +132,7 @@ async fn screens_receive_the_live_slide_at_their_own_size_and_after_reconnecting
     let screens = hub.screens();
     assert_eq!(screens.len(), 2);
     let wide_info = screens.iter().find(|s| s.width == 1920.0).unwrap();
-    assert_eq!((wide_info.acked, wide_info.kind, wide_info.state), (seq, ScreenKind::Room, ScreenState::Ok));
+    assert_eq!((wide_info.acked, wide_info.kind, wide_info.state), (seq, ScreenKind::Subtitles, ScreenState::Ok));
     assert!(wide_info.local());
 
     // Coupure : l'écran reste une minute dans la régie, en « déconnecté ».
@@ -135,76 +141,51 @@ async fn screens_receive_the_live_slide_at_their_own_size_and_after_reconnecting
     assert_eq!(hub.connected(), 1);
     assert!(hub.screens().iter().any(|s| s.state == ScreenState::Dropped));
     // Reprise : l'état courant revient aussitôt, et la trace orange disparaît.
-    let (mut again, _) = open(server.addr, "salle", 800, 600).await;
+    let (mut again, _) = open(server.addr, "sous-titres", 800, 600).await;
     assert_eq!(next_frame(&mut again).await.seq, seq);
     assert!(hub.screens().iter().all(|s| s.state != ScreenState::Dropped));
 
     // Une « commande » envoyée par un écran ne change rien.
     again.send(WsMessage::Text(r#"{"type":"take"}"#.into())).await.unwrap();
-    hub.publish(Slide::new("Troisième", "", SlideSource::Custom), RoomDesign::default());
+    hub.publish(Slide::new("Troisième", "", SlideSource::Custom));
     assert_eq!(next_frame(&mut again).await.seq, seq + 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_kind_of_screen_gets_its_own_image() {
+async fn every_screen_shows_the_subtitles() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    let next = Slide::new("Et la vie éternelle.", "Jean 3:17", SlideSource::Bible);
-    hub.update(Some(scripture()), Context { next: Some(next), status: "Lecture · 4:00 restantes".into(), ..context() });
+    hub.update(Some(scripture()), subtitled("Car Dieu a tant aimé le monde"));
 
-    let (mut room, _) = open(server.addr, "salle", 1920, 1080).await;
-    let (mut broadcast, hello) = open(server.addr, "diffusion", 1920, 1080).await;
-    assert!(matches!(hello, ServerMessage::Hello { transparent: true, ref kind, .. } if kind == "diffusion"));
-    let (mut subtitles, _) = open(server.addr, "sous-titres", 1920, 1080).await;
-    let (mut stage, hello) = open(server.addr, "retour", 1920, 1080).await;
-    assert!(matches!(hello, ServerMessage::Hello { transparent: false, ref kind, .. } if kind == "retour"));
-
-    let room = next_frame(&mut room).await;
-    assert_eq!(room.list.background.alpha(), 1.0, "la salle a un fond");
-    let band = next_frame(&mut broadcast).await;
-    assert_eq!(band.list.background.alpha(), 0.0, "la diffusion est transparente");
-    assert!(band.list.text_lines().any(|l| l.text == "JEAN 3:16"), "la référence en tête du bandeau");
-    assert_eq!(band.animation, Some(Band::default().animation));
-    let subs = next_frame(&mut subtitles).await;
-    assert_eq!(subs.list.background.alpha(), 0.0);
-    assert!(subs.list.text_lines().all(|l| !l.text.contains("JEAN")), "pas de référence en sous-titres");
-    let stage_frame = next_frame(&mut stage).await;
-    let texts: Vec<String> = stage_frame.list.text_lines().map(|l| l.text.clone()).collect();
-    let joined = texts.join(" | ");
-    assert!(joined.contains("10:42") && joined.contains("SUIVANT") && joined.contains("Jean 3:17"), "{joined}");
-    assert!(joined.contains("Lecture · 4:00 restantes"));
-    assert_eq!(stage_frame.animation, None, "le retour de scène change sans transition");
+    // Les anciennes adresses (salle, diffusion, retour) : les mêmes sous-titres, sur fond transparent.
+    for name in ["salle", "diffusion", "retour", "sous-titres"] {
+        let (mut screen, hello) = open(server.addr, name, 1920, 1080).await;
+        assert!(matches!(hello, ServerMessage::Hello { transparent: true, ref kind, .. } if kind == "sous-titres"));
+        let subs = next_frame(&mut screen).await;
+        assert_eq!(subs.list.background.alpha(), 0.0, "{name}");
+        assert!(subs.list.text_lines().any(|l| l.text.contains("Dieu")), "{name}");
+        assert!(subs.list.text_lines().any(|l| l.text == "Jean 3:16"), "{name} : la référence sous le texte");
+    }
     drop(server);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hidden_text_and_the_clock_reach_only_the_screens_concerned() {
+async fn hidden_text_hides_the_subtitles() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    let seq = hub.update(Some(scripture()), context());
-    let (mut room, _) = open(server.addr, "salle", 1280, 720).await;
-    let (mut stage, _) = open(server.addr, "retour", 1280, 720).await;
-    assert!(!next_frame(&mut room).await.hidden);
-    next_frame(&mut stage).await;
-
-    // L'heure change : seul le retour de scène reçoit une image, sans transition (même `seq`).
-    hub.update(None, Context { clock: "10:43".into(), ..context() });
-    let frame = next_frame(&mut stage).await;
-    assert_eq!(frame.seq, seq);
-    assert!(frame.list.text_lines().any(|l| l.text == "10:43"));
-    assert!(quiet(&mut room, Duration::from_millis(400)).await, "la salle n'a rien reçu");
+    let words = "Car Dieu a tant aimé le monde";
+    let seq = hub.update(Some(scripture()), subtitled(words));
+    let (mut subtitles, _) = open(server.addr, "sous-titres", 1280, 720).await;
+    assert!(next_frame(&mut subtitles).await.list.text_lines().any(|l| l.text.contains("Dieu")));
 
     // La même mise à jour deux fois : rien n'est renvoyé.
-    hub.update(None, Context { clock: "10:43".into(), ..context() });
-    assert!(quiet(&mut stage, Duration::from_millis(300)).await);
+    hub.update(None, subtitled(words));
+    assert!(quiet(&mut subtitles, Duration::from_millis(300)).await);
 
-    // Texte masqué : la salle le masque ; le retour de scène le montre, avec un bandeau.
-    hub.update(None, Context { clock: "10:43".into(), hidden: true, ..context() });
-    let frame = next_frame(&mut room).await;
-    assert!(frame.hidden && frame.seq == seq);
-    let frame = next_frame(&mut stage).await;
-    assert!(!frame.hidden);
-    assert!(frame.list.text_lines().any(|l| l.text == "TEXTE MASQUÉ"));
+    // Texte masqué : les sous-titres disparaissent, sans nouveau slide.
+    hub.update(None, Context { hidden: true, ..subtitled(words) });
+    let frame = next_frame(&mut subtitles).await;
+    assert!(frame.list.items.is_empty() && frame.seq == seq && !frame.hidden, "vides, sans voile");
     drop(server);
 }
 
@@ -213,7 +194,7 @@ async fn a_restarted_server_on_the_same_port_gets_its_screens_back() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = server.addr;
-    let seq = hub.publish(scripture(), RoomDesign::default());
+    let seq = hub.publish(scripture());
     let (mut screen, _) = open(addr, "salle", 1920, 1080).await;
     assert_eq!(next_frame(&mut screen).await.seq, seq);
 
@@ -234,7 +215,8 @@ async fn a_restarted_server_on_the_same_port_gets_its_screens_back() {
     assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/ws/salle")).await.is_err());
 
     // Même port, nouveau serveur : l'écran revient et reçoit le direct, qui a changé entre-temps.
-    let seq = hub.publish(Slide::new("Pendant la coupure", "", SlideSource::Custom), RoomDesign::default());
+    let seq =
+        hub.update(Some(Slide::new("Pendant la coupure", "", SlideSource::Custom)), subtitled("Pendant la coupure"));
     let _server = start(hub.clone(), addr).unwrap();
     let (mut screen, _) = open(addr, "salle", 1920, 1080).await;
     let frame = next_frame(&mut screen).await;
@@ -275,23 +257,25 @@ async fn the_2x_addresses_still_work() {
     for path in ["/obs", "/obs.html", "/presentation/obs", "/presentation/obs.html"] {
         let response = get(addr, path, None).await;
         assert!(response.starts_with("HTTP/1.1 307"), "{path} : {response}");
-        assert!(response.to_lowercase().contains("location: /ecran/diffusion\r\n"), "{response}");
+        assert!(response.to_lowercase().contains("location: /ecran/sous-titres\r\n"), "{response}");
     }
     let response = get(addr, "/obs?scene=principale", None).await;
-    assert!(response.to_lowercase().contains("location: /ecran/diffusion?scene=principale"));
+    assert!(response.to_lowercase().contains("location: /ecran/sous-titres?scene=principale"));
 
     // `/slide.json` : le slide au direct, avec les champs de la 2.8.
     assert!(get(addr, "/slide.json", None).await.contains("\"hidden\":true"), "rien au direct");
-    hub.publish(scripture(), RoomDesign::default());
+    hub.publish(scripture());
     let json = get(addr, "/presentation/slide.json", None).await;
     let body: serde_json::Value = serde_json::from_str(json.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(body["reference"], "Jean 3:16");
     assert_eq!(body["source"], "bible");
     assert_eq!(body["hidden"], false);
 
-    // Les pages : la diffusion est transparente, la salle non ; l'accueil liste les quatre écrans.
+    // Les pages : les sous-titres sont transparents (anciennes adresses comprises) ; l'accueil
+    // liste l'écran.
+    assert!(get(addr, "/ecran/sous-titres", None).await.contains("<body class=\"transparent\">"));
     assert!(get(addr, "/ecran/diffusion", None).await.contains("<body class=\"transparent\">"));
-    assert!(get(addr, "/ecran/salle", None).await.contains("<body class=\"\">"));
+    assert!(get(addr, "/ecran/retour", None).await.contains("<body class=\"transparent\">"));
     let js = get(addr, "/ecran.js", None).await;
     assert!(js.contains(&format!("const PROTOCOL = {PROTOCOL_VERSION};")));
     let index = get(addr, "/", None).await;
@@ -399,55 +383,6 @@ fn the_browser_transitions_are_the_projector_ones() {
     }
 }
 
-fn has_text(items: &[Item], wanted: &str) -> bool {
-    items.iter().any(|item| match item {
-        Item::Text(line) => line.text == wanted,
-        Item::Group(group) => has_text(&group.items, wanted),
-        _ => false,
-    })
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_lower_third_moves_on_the_broadcast_screen_only_while_it_animates() {
-    use po_design::graphics::{LowerThirdText, builtin_lower_thirds};
-    let hub = hub();
-    let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    hub.update(Some(scripture()), context());
-    let (mut broadcast, _) = open(server.addr, "diffusion", 1280, 720).await;
-    let (mut room, _) = open(server.addr, "salle", 1280, 720).await;
-    assert!(next_frame(&mut broadcast).await.list.overlay.is_empty());
-    next_frame(&mut room).await;
-
-    let (_, _, _, style) = builtin_lower_thirds().remove(1);
-    let overlay =
-        Overlay { style, text: LowerThirdText::new("Frère Paul", "Ancien"), shown: true, since: Instant::now() };
-    hub.update(None, Context { lower_third: Some(overlay.clone()), ..context() });
-    // L'entrée (450 ms) : des images à 30 par seconde, toutes différentes, puis plus rien.
-    let mut overlays = Vec::new();
-    while overlays
-        .last()
-        .is_none_or(|o: &Vec<Item>| !has_text(o, "Frère Paul") || o.iter().any(|i| matches!(i, Item::Group(_))))
-    {
-        let frame = next_frame(&mut broadcast).await;
-        assert_eq!(frame.seq, 1, "même slide : pas de transition du bandeau");
-        overlays.push(frame.list.overlay);
-        assert!(overlays.len() < 60, "l'entrée ne finit pas");
-    }
-    assert!(overlays.len() >= 5, "{} images pendant l'entrée", overlays.len());
-    assert!(quiet(&mut broadcast, Duration::from_millis(400)).await, "immobile : rien n'est renvoyé");
-    assert!(quiet(&mut room, Duration::from_millis(100)).await, "la salle n'a pas d'habillage");
-
-    // Masqué : il sort, puis disparaît.
-    hub.update(
-        None,
-        Context { lower_third: Some(Overlay { shown: false, since: Instant::now(), ..overlay }), ..context() },
-    );
-    let mut last = next_frame(&mut broadcast).await.list.overlay;
-    while !last.is_empty() {
-        last = next_frame(&mut broadcast).await.list.overlay;
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subtitles_show_the_current_chunk_and_nothing_when_hidden() {
     use po_design::graphics::{SubtitleLook, SubtitleStyle};
@@ -470,80 +405,72 @@ async fn subtitles_show_the_current_chunk_and_nothing_when_hidden() {
 #[test]
 fn outputs_render_on_a_key_color_or_show_the_test_pattern() {
     let hub = hub();
-    hub.update(Some(scripture()), context());
+    hub.update(Some(scripture()), subtitled("Car Dieu a tant aimé le monde"));
     let program = hub.program();
     let green = Rgba::rgb(0, 255, 0);
-    let (pixels, next) = hub.render_rgba(&program, ScreenKind::Broadcast, 320, 180, Some(green), false);
+    let (pixels, next) = hub.render_rgba(&program, ScreenKind::Subtitles, 320, 180, Some(green), false);
     assert_eq!(pixels.len(), 320 * 180 * 4);
     assert_eq!(&pixels[..4], &[0, 255, 0, 255], "le coin est de la couleur de clé");
     assert_eq!(next, None);
-    let (transparent, _) = hub.render_rgba(&program, ScreenKind::Broadcast, 320, 180, None, false);
+    let (transparent, _) = hub.render_rgba(&program, ScreenKind::Subtitles, 320, 180, None, false);
     assert_eq!(transparent[3], 0, "NDI : le fond reste transparent");
-    let (pattern, _) = hub.render_rgba(&program, ScreenKind::Broadcast, 320, 180, Some(green), true);
+    let (pattern, _) = hub.render_rgba(&program, ScreenKind::Subtitles, 320, 180, Some(green), true);
     // La première barre de la mire : gris 75 %.
     assert_eq!(&pattern[(20 * 320 + 10) * 4..(20 * 320 + 10) * 4 + 3], &[192, 192, 192]);
-}
-
-#[test]
-fn a_slide_design_dresses_the_broadcast_outputs_on_a_transparent_background() {
-    let hub = hub();
-    let mut design = RoomDesign::default();
-    design.background.color = Rgba::rgb(20, 40, 160);
-    design.animation.kind = po_design::AnimationKind::Scale;
-    hub.update(Some(scripture()), Context { broadcast: Look::Slide(design.clone()), ..context() });
-    let program = hub.program();
-
-    // La diffusion (Web, NDI, HDMI) : le texte du design, sans son fond.
-    let list = hub.layout(&program, ScreenKind::Broadcast, 1920.0, 1080.0);
-    assert_eq!(list.background.alpha(), 0.0, "fond transparent");
-    assert!(list.backdrop.is_empty(), "le fond du design s'efface");
-    assert!(list.text_lines().any(|l| l.text.contains("Dieu")));
-    assert_eq!(program.context.broadcast.animation().kind, po_design::AnimationKind::Scale, "la transition du design");
-
-    // L'image NDI : coin transparent, texte opaque.
-    let (pixels, _) = hub.render_rgba(&program, ScreenKind::Broadcast, 480, 270, None, false);
-    assert_eq!(pixels[3], 0, "le coin est transparent");
-    let max = pixels.as_chunks::<4>().0.iter().map(|p| p[3]).max();
-    assert!(max >= Some(240), "le texte est visible : {max:?}");
-    assert!(!pixels.as_chunks::<4>().0.iter().any(|p| p[..3] == [20, 40, 160]), "aucun pixel du fond du design");
-
-    // Une image seule (une affiche) reste visible sur la diffusion.
-    let poster = po_layout::bundled_backgrounds_dir().join("bg-ardoise_4x3.png");
-    let mut slide = Slide::new("", "", SlideSource::Custom);
-    slide.background = Some(poster.to_string_lossy().into_owned());
-    hub.update(Some(slide), Context { broadcast: Look::Slide(design), ..context() });
-    let list = hub.layout(&hub.program(), ScreenKind::Broadcast, 1920.0, 1080.0);
-    assert!(list.backdrop.iter().any(|i| matches!(i, Item::Image { .. })), "l'affiche reste");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_window_gets_a_16_9_layout_instead_of_a_tiny_one() {
     let hub = hub();
     let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-    hub.publish(scripture(), RoomDesign::default());
-    let (mut socket, _) = open(server.addr, "retour", 0, 0).await;
+    hub.publish(scripture());
+    let (mut socket, _) = open(server.addr, "sous-titres", 0, 0).await;
     let frame = next_frame(&mut socket).await;
     assert_eq!((frame.list.width, frame.list.height), (1920.0, 1080.0));
 }
 
 #[test]
-fn an_hdmi_output_can_enlarge_and_move_the_band_text() {
+fn an_hdmi_output_can_enlarge_and_move_the_subtitles() {
     let hub = hub();
-    hub.update(Some(scripture()), context());
+    hub.update(Some(scripture()), subtitled("Car Dieu a tant aimé le monde qu'il a donné son Fils unique."));
     let program = hub.program();
     let key = Some(Rgba::rgb(0, 255, 0));
     // La plus haute ligne de pixels qui n'est pas de la couleur de clé.
     let top_of_text =
         |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().position(|p| p[..3] != [0, 255, 0]).map(|i| i / 640).unwrap();
-    let (plain, _) = hub.render_rgba(&program, ScreenKind::Broadcast, 640, 360, key, false);
+    let (plain, _) = hub.render_rgba(&program, ScreenKind::Subtitles, 640, 360, key, false);
     let bigger = Adjust::from_settings(150, 0);
-    let (large, _) = hub.render_rgba_adjusted(&program, ScreenKind::Broadcast, 640, 360, key, false, bigger);
+    let (large, _) = hub.render_rgba_adjusted(&program, ScreenKind::Subtitles, 640, 360, key, false, bigger);
     assert!(top_of_text(&large) < top_of_text(&plain), "le texte agrandi monte depuis le bas");
-    // La bande reste collée en bas : rien ne déborde sous l'image.
+    // Les sous-titres restent en bas : rien ne déborde sous l'image.
     let bottom_row = &large[(359 * 640) * 4..];
     assert!(bottom_row.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 255, 0]));
     let lower = Adjust::from_settings(100, -100);
-    let (moved, _) = hub.render_rgba_adjusted(&program, ScreenKind::Broadcast, 640, 360, key, false, lower);
+    let (moved, _) = hub.render_rgba_adjusted(&program, ScreenKind::Subtitles, 640, 360, key, false, lower);
     assert!(top_of_text(&moved) + 25 < top_of_text(&plain), "décalé vers le haut");
     assert_eq!(Adjust::from_settings(500, -900), Adjust { scale: 1.8, offset_y: -300.0 });
+}
+
+#[test]
+fn the_subtitles_fade_in_then_stay_still() {
+    use po_design::AnimationKind;
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
+    let hub = hub();
+    let mut style = SubtitleStyle::new(SubtitleLook::Translucent);
+    style.entrance.kind = AnimationKind::Slide;
+    style.entrance.duration_ms = 400;
+    let context = Context { subtitle: Some((style, "Que ton règne vienne".into())), ..context() };
+    hub.update(Some(scripture()), context);
+    let program = hub.program();
+    // Au début : un groupe à moitié transparent, un peu plus bas, redessiné à 30 images par seconde.
+    let (list, next) = hub.layout_at(&program, ScreenKind::Subtitles, 1920.0, 1080.0, program.at);
+    let Some(Item::Group(group)) = list.items.first() else { panic!("un groupe pendant l'entrée") };
+    assert!(group.opacity < 0.1 && group.dy > 0.0);
+    assert_eq!(next, Some(Duration::from_millis(33)));
+    // Après l'entrée : les sous-titres immobiles, plus rien à redessiner.
+    let later = program.at + Duration::from_millis(500);
+    let (list, next) = hub.layout_at(&program, ScreenKind::Subtitles, 1920.0, 1080.0, later);
+    assert!(list.text_lines().any(|l| l.text.contains("règne")));
+    assert!(!list.items.iter().any(|i| matches!(i, Item::Group(_))));
+    assert_eq!(next, None);
 }

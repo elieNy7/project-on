@@ -1,6 +1,6 @@
 //! Le **pilotage d'OBS** par obs-websocket 5 (`obs_websocket.py` de la 2.8) : Project-On change de
 //! scène quand un slide passe au direct ou quand le texte est masqué, liste les scènes d'OBS et crée
-//! la source navigateur « Project-On » (l'écran Web Diffusion) dans la scène choisie.
+//! la source navigateur « Project-On » (l'écran Web des sous-titres) dans la scène choisie.
 //!
 //! - Les réglages sont ceux de la 2.x (`obs.remote` : hôte, port, scènes) ; le mot de passe y est
 //!   chiffré par Windows (DPAPI, `password_protected`), comme dans la 2.8 : il ne se lit que sur ce

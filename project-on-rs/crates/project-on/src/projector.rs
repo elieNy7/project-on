@@ -167,9 +167,9 @@ pub struct Projector {
     alone: bool,
     /// Quand la fenêtre a été montrée la première fois (pour le rappel).
     shown_at: Option<f64>,
-    /// Ce que montre l'écran : la salle (le Direct), ou une sortie HDMI de diffusion (bandeau ou
-    /// sous-titres sur la couleur de clé, retour de scène).
-    pub kind: ScreenKind,
+    /// Ce que montre l'écran : `None`, la salle (le Direct) ; sinon une sortie HDMI (les
+    /// sous-titres sur la couleur de clé).
+    pub kind: Option<ScreenKind>,
     /// Quand la fermeture a été demandée (le fondu au noir est en cours).
     closing_at: Option<f64>,
     /// La dernière fois que la place de la fenêtre a été vérifiée.
@@ -185,7 +185,7 @@ impl PartialEq for Projector {
 }
 
 impl Projector {
-    fn new(screen: Option<Screen>, placed: bool, alone: bool, kind: ScreenKind) -> Projector {
+    fn new(screen: Option<Screen>, placed: bool, alone: bool, kind: Option<ScreenKind>) -> Projector {
         Projector {
             screen,
             placed,
@@ -229,23 +229,23 @@ impl Projector {
     pub fn open(preferred: &str) -> Projector {
         let all = screens::list();
         let screen = screens::choose(&all, preferred).cloned();
-        Projector::new(screen, false, all.len() < 2, ScreenKind::Room)
+        Projector::new(screen, false, all.len() < 2, None)
     }
 
     /// Dans une fenêtre (un seul écran, ou essais).
     pub fn windowed() -> Projector {
-        Projector::new(None, true, false, ScreenKind::Room)
+        Projector::new(None, true, false, None)
     }
 
     /// En plein écran sur `screen`.
     pub fn on(screen: Screen) -> Projector {
         let alone = screens::list().len() < 2;
-        Projector::new(Some(screen), false, alone, ScreenKind::Room)
+        Projector::new(Some(screen), false, alone, None)
     }
 
     /// Une sortie HDMI de ce genre sur `screen`.
     pub fn output(screen: Screen, kind: ScreenKind) -> Projector {
-        Projector::new(Some(screen), false, false, kind)
+        Projector::new(Some(screen), false, false, Some(kind))
     }
 
     /// Plein écran sur le seul écran du poste : la projection couvre la régie.
@@ -281,7 +281,10 @@ impl Projector {
     /// Ce que l'opérateur lit dans la barre : « Écran 2 — 1920 × 1080 » ou « Fenêtre ».
     pub fn label(&self) -> String {
         let place = self.screen.as_ref().map_or_else(|| "Fenêtre".into(), |s| s.label.clone());
-        if self.kind == ScreenKind::Room { place } else { format!("{place} · {}", self.kind.label()) }
+        match self.kind {
+            None => place,
+            Some(kind) => format!("{place} · {}", kind.label()),
+        }
     }
 
     /// Montre la fenêtre de projection, et rend ce que l'opérateur y a demandé au clavier.
@@ -316,7 +319,7 @@ impl Projector {
         let mut keys = Keys { keep: true, ..Keys::default() };
         let shown_at = *self.shown_at.get_or_insert(now);
         let hint = full && self.alone && settings.key_hint && now - shown_at < 3.0 && self.closing_at.is_none();
-        let curtain = self.curtain(settings, now).max(if self.kind == ScreenKind::Room {
+        let curtain = self.curtain(settings, now).max(if self.kind.is_none() {
             look.blackout.opacity(settings, now)
         } else {
             0.0
@@ -393,7 +396,7 @@ impl Projector {
             });
             CentralPanel::no_frame().show(ui, |ui| {
                 let area = ui.max_rect();
-                if kind == ScreenKind::Room {
+                if kind.is_none() {
                     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
                     let inner = safe_area(area, settings.safe_margin);
                     if stage.idle() && video.is_none() {
@@ -414,7 +417,9 @@ impl Projector {
                     if let Some(texture) = video {
                         crate::video::paint(ui.painter(), inner, texture);
                     }
-                } else if let Some(texture) = outputs.texture(kind) {
+                } else if let Some(kind) = kind
+                    && let Some(texture) = outputs.texture(kind)
+                {
                     // Une image 16:9 sur un écran qui ne l'est pas (letterbox) : les marges sont à la
                     // couleur de clé, que le mélangeur efface.
                     let fill = match outputs.wanted().key {

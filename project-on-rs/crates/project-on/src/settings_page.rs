@@ -1,13 +1,13 @@
 //! La page « Réglages » : la projection (texte, fond, transitions, écran), le découpage des slides,
-//! l'habillage (police, taille, alignement et couleurs des sous-titres, de la diffusion et du lower
-//! third), la diffusion (couleur de clé HDMI), les raccourcis, le mode PC modeste et l'entretien
+//! l'habillage (style, police, taille, alignement et couleurs des sous-titres, seul habillage des
+//! sorties Web, NDI et HDMI), la diffusion (couleur de clé HDMI), les raccourcis, le mode PC modeste et l'entretien
 //! (sauvegardes, contrôle avant culte). Les réglages sont ceux du `settings.json` de la bêta, écrits
 //! avec les mêmes règles que la 2.x (écriture d'un coup, copie `.bak`).
 
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use po_design::graphics::{LowerThirdStyle, SubtitleLook, SubtitleStyle};
+use po_design::graphics::{SubtitleLook, SubtitleStyle};
 use po_design::library::DesignBody;
 use po_design::tuning::{Tuning, Tunings};
 use po_design::{Align, BandPosition, IdentificationStyle, Rgba, parse_color};
@@ -110,7 +110,6 @@ fn set_3(settings: &mut Settings, key: &str, value: Value) {
 pub enum Tab {
     #[default]
     Projection,
-    Web,
     Slides,
     Dressing,
     Church,
@@ -122,9 +121,8 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 10] = [
+    pub const ALL: [Tab; 9] = [
         Tab::Projection,
-        Tab::Web,
         Tab::Slides,
         Tab::Dressing,
         Tab::Church,
@@ -138,7 +136,6 @@ impl Tab {
     pub fn label(self) -> &'static str {
         match self {
             Tab::Projection => "Projection",
-            Tab::Web => "Projection Web",
             Tab::Slides => "Slides",
             Tab::Dressing => "Habillage",
             Tab::Church => "Église",
@@ -153,10 +150,9 @@ impl Tab {
     fn hint(self) -> &'static str {
         match self {
             Tab::Projection => "Le texte, le fond, les transitions et l'écran de la salle",
-            Tab::Web => "L'écran Web de salle : il reprend la projection, avec ces ajustements",
             Tab::Slides => "Le découpage des longs textes et des strophes",
             Tab::Dressing => {
-                "La police, la taille, l'alignement et les couleurs des sous-titres, de la diffusion et du lower third"
+                "Le style, la police, la taille, l'alignement et les couleurs des sous-titres (Web, NDI, HDMI)"
             }
             Tab::Church => "Le nom, le logo, le pasteur, les réseaux et les photos",
             Tab::Outputs => "La couleur de clé, la taille et la position du texte",
@@ -170,7 +166,6 @@ impl Tab {
     fn icon(self) -> Icon {
         match self {
             Tab::Projection => Icon::Monitor,
-            Tab::Web => Icon::Globe,
             Tab::Slides => Icon::Presentation,
             Tab::Dressing => Icon::SwatchBook,
             Tab::Church => Icon::Image,
@@ -183,19 +178,15 @@ impl Tab {
     }
 }
 
-/// Les designs choisis pour l'habillage (nom et style) : la rubrique Habillage part d'eux.
+/// Le design choisi pour les sous-titres (nom et style) : la rubrique Habillage part de lui.
 #[derive(Debug, Clone)]
 pub struct Dressing {
     pub subtitles: (String, SubtitleStyle),
-    pub broadcast: (String, po_web::Look),
-    pub lower_third: (String, LowerThirdStyle),
 }
 
-/// L'aperçu de la projection, puis ceux des trois habillages.
+/// L'aperçu de la projection, puis celui des sous-titres.
 const PREVIEW_ROOM: &str = "reglages";
 const PREVIEW_SUBTITLES: &str = "habillage-sous-titres";
-const PREVIEW_BROADCAST: &str = "habillage-diffusion";
-const PREVIEW_LOWER_THIRD: &str = "habillage-lower-third";
 
 /// La page : un brouillon des réglages, enregistré d'un clic.
 #[derive(Default)]
@@ -627,22 +618,14 @@ impl SettingsView {
         self.want_previews(ctx, vec![(PREVIEW_ROOM, DesignBody::Room(design))]);
     }
 
-    /// Les aperçus des trois habillages avec le brouillon.
+    /// L'aperçu des sous-titres avec le brouillon.
     fn refresh_dressing_previews(&mut self, ctx: &egui::Context, current: &Settings) {
         let Some(base) = self.dressing.clone() else { return };
         let settings = self.draft.as_ref().unwrap_or(current);
         let t = Tunings::from_section(settings.other.get(SECTION_3));
-        let broadcast = match crate::designs::tuned_look(&t.broadcast, &base.broadcast.1) {
-            po_web::Look::Band(band) => DesignBody::Band(band),
-            po_web::Look::Slide(design) => DesignBody::Room(design),
-        };
         self.want_previews(
             ctx,
-            vec![
-                (PREVIEW_SUBTITLES, DesignBody::Subtitles(t.subtitles.apply_subtitles(&base.subtitles.1))),
-                (PREVIEW_BROADCAST, broadcast),
-                (PREVIEW_LOWER_THIRD, DesignBody::LowerThird(t.lower_third.apply_lower_third(&base.lower_third.1))),
-            ],
+            vec![(PREVIEW_SUBTITLES, DesignBody::Subtitles(t.subtitles.apply_subtitles(&base.subtitles.1)))],
         );
     }
 
@@ -775,7 +758,6 @@ impl SettingsView {
                                 church_profile(ui, draft, &families, &mut self.gallery, &mut actions);
                             }
                             Tab::Outputs => outputs_tab(ui, draft, &screens),
-                            Tab::Web => web_tab(ui, draft),
                             Tab::Obs => group(
                                 ui,
                                 "Pilotage d'OBS",
@@ -1107,24 +1089,6 @@ fn local_projection_group(ui: &mut Ui, draft: &mut Settings) {
     }
 }
 
-/// Les trois habillages de la rubrique.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dress {
-    Subtitles,
-    Broadcast,
-    LowerThird,
-}
-
-impl Dress {
-    fn label(self) -> &'static str {
-        match self {
-            Dress::Subtitles => "Sous-titres",
-            Dress::Broadcast => "Diffusion",
-            Dress::LowerThird => "Lower third",
-        }
-    }
-}
-
 /// Une couleur avec son opacité : le nuancier, puis « #rrggbb · 80 % ».
 fn rgba_alpha_edit(ui: &mut Ui, value: &mut Rgba) -> bool {
     let mut c32 = Color32::from_rgba_unmultiplied(value.0[0], value.0[1], value.0[2], value.0[3]);
@@ -1175,8 +1139,8 @@ fn weight_choice(ui: &mut Ui, id: &str, value: &mut u16) {
     });
 }
 
-/// Habillage : les sous-titres, la diffusion (Web, NDI, HDMI) et le lower third. Chacun part du
-/// design choisi dans la page Designs ; « Personnaliser » remplace sa police, sa taille, son
+/// Habillage : les sous-titres, seul habillage des sorties Web, NDI et HDMI. Ils partent du design
+/// choisi dans la page Designs ; « Personnaliser » remplace son style, sa police, sa taille, son
 /// alignement et ses couleurs.
 fn dressing_tab(
     ui: &mut Ui,
@@ -1186,64 +1150,35 @@ fn dressing_tab(
     previews: &HashMap<String, egui::TextureHandle>,
 ) {
     let Some(base) = dressing else {
-        ui.label(RichText::new("Les designs choisis se chargent…").font(regular(12.5)).color(MUTED));
+        ui.label(RichText::new("Le design choisi se charge…").font(regular(12.5)).color(MUTED));
         return;
     };
     let mut tunings = Tunings::from_section(draft.other.get(SECTION_3));
     let before = tunings.clone();
     group(
         ui,
-        Dress::Subtitles.label(),
-        "L'écran Web « sous-titres » : tout le texte du slide, la référence en petit dessous.",
+        "Sous-titres",
+        "L'écran Web, la source NDI et les sorties HDMI : tout le texte du slide, la référence en petit dessous.",
         |ui| {
             let preview = previews.get(PREVIEW_SUBTITLES);
-            tuning_ui(ui, Dress::Subtitles, &mut tunings.subtitles, base, families, preview);
+            tuning_ui(ui, &mut tunings.subtitles, base, families, preview);
         },
     );
-    group(
-        ui,
-        Dress::Broadcast.label(),
-        "L'écran Web « diffusion », la source NDI et les sorties HDMI, sur fond transparent.",
-        |ui| {
-            let preview = previews.get(PREVIEW_BROADCAST);
-            tuning_ui(ui, Dress::Broadcast, &mut tunings.broadcast, base, families, preview);
-        },
-    );
-    group(ui, Dress::LowerThird.label(), "Le titre et le second champ (touche L), par-dessus la diffusion.", |ui| {
-        let preview = previews.get(PREVIEW_LOWER_THIRD);
-        tuning_ui(ui, Dress::LowerThird, &mut tunings.lower_third, base, families, preview);
-    });
     if tunings != before {
         set_3(draft, po_design::tuning::KEY, tunings.to_value());
-    }
-}
-
-/// Les valeurs du design choisi pour cet habillage.
-fn design_tuning(dress: Dress, base: &Dressing) -> Tuning {
-    match dress {
-        Dress::Subtitles => Tuning::of_subtitles(&base.subtitles.1),
-        Dress::Broadcast => crate::designs::look_tuning(&base.broadcast.1),
-        Dress::LowerThird => Tuning::of_lower_third(&base.lower_third.1),
     }
 }
 
 /// Un habillage : son aperçu, « Personnaliser », puis la police, la taille, les couleurs et la place.
 fn tuning_ui(
     ui: &mut Ui,
-    dress: Dress,
     tuning: &mut Tuning,
     base: &Dressing,
     families: &[String],
     preview: Option<&egui::TextureHandle>,
 ) {
-    let id = |what: &str| format!("habillage-{dress:?}-{what}");
-    let name = match dress {
-        Dress::Subtitles => &base.subtitles.0,
-        Dress::Broadcast => &base.broadcast.0,
-        Dress::LowerThird => &base.lower_third.0,
-    };
-    // Un design de slide sert à la diffusion : son texte seul, sans bande.
-    let slide = dress == Dress::Broadcast && matches!(&base.broadcast.1, po_web::Look::Slide(_));
+    let id = |what: &str| format!("habillage-sous-titres-{what}");
+    let name = &base.subtitles.0;
     preview_image(ui, preview, 480.0);
     ui.add_space(4.0);
     ui.add(
@@ -1256,42 +1191,35 @@ fn tuning_ui(
     row(ui, "Personnaliser", |ui| {
         let mut on = tuning.enabled;
         let r = ui.checkbox(&mut on, "Remplacer sa police, sa taille, sa place et ses couleurs");
-        let label = format!("Personnaliser : {}", dress.label());
+        let label = "Personnaliser : Sous-titres".to_string();
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(label));
         if r.changed() {
             // On part du design : rien ne bouge tant qu'on ne change pas une valeur.
-            *tuning = if on { design_tuning(dress, base) } else { Tuning { enabled: false, ..tuning.clone() } };
+            *tuning =
+                if on { Tuning::of_subtitles(&base.subtitles.1) } else { Tuning { enabled: false, ..tuning.clone() } };
         }
     });
-    let mut t = if tuning.enabled { tuning.clone() } else { design_tuning(dress, base) };
+    let mut t = if tuning.enabled { tuning.clone() } else { Tuning::of_subtitles(&base.subtitles.1) };
     ui.add_enabled_ui(tuning.enabled, |ui| {
-        if dress == Dress::Subtitles {
+        {
             row(ui, "Style", |ui| {
                 egui::ComboBox::from_id_salt(id("style")).selected_text(t.look.label()).width(220.0).show_ui(
                     ui,
                     |ui| {
                         for look in SubtitleLook::ALL {
-                            if ui.selectable_label(t.look == look, look.label()).clicked() && t.look != look {
-                                // La boîte et la couleur de référence de la nouvelle apparence ; la
-                                // police, la taille et la place restent.
-                                let fresh = Tuning::of_subtitles(&SubtitleStyle::new(look));
-                                t.look = look;
-                                t.background = fresh.background;
-                                t.second_color = fresh.second_color;
+                            if ui.selectable_label(t.look == look, look.label()).clicked() {
+                                // La boîte, la référence, le contour, l'ombre et l'accent du nouveau
+                                // style ; la police, la taille et la place restent.
+                                t.set_subtitle_look(look);
                             }
                         }
                     },
                 );
             });
         }
-        let title = if dress == Dress::LowerThird { "Police du titre" } else { "Police" };
-        row(ui, title, |ui| family_choice(ui, &id("police"), &mut t.family, families, None));
+        row(ui, "Police", |ui| family_choice(ui, &id("police"), &mut t.family, families, None));
         row(ui, "Graisse", |ui| weight_choice(ui, &id("graisse"), &mut t.weight));
-        let range = match dress {
-            Dress::Subtitles => 20.0..=120.0,
-            Dress::Broadcast => 12.0..=200.0,
-            Dress::LowerThird => 16.0..=120.0,
-        };
+        let range = 20.0..=120.0;
         row(ui, "Taille du texte (px en 1080p)", |ui| {
             ui.add(egui::Slider::new(&mut t.size, range).integer());
         });
@@ -1301,45 +1229,20 @@ fn tuning_ui(
         row(ui, "Couleur du texte", |ui| {
             rgba_alpha_edit(ui, &mut t.color);
         });
-        let second = if dress == Dress::LowerThird { "du second champ" } else { "de la référence" };
-        if dress == Dress::LowerThird {
-            row(ui, "Police du second champ", |ui| {
-                family_choice(ui, &id("police-2"), &mut t.second_family, families, Some("Comme le titre"));
-            });
-        }
+        let second = "de la référence";
         row(ui, &format!("Taille {second}"), |ui| {
             ui.add(egui::Slider::new(&mut t.second_size, 10.0..=90.0).integer());
         });
         row(ui, &format!("Couleur {second}"), |ui| {
             rgba_alpha_edit(ui, &mut t.second_color);
         });
-        match dress {
-            Dress::Subtitles if t.look.has_box() => {
-                row(ui, "Couleur de la boîte", |ui| {
-                    let mut color = t.background.unwrap_or(Rgba::new(10, 14, 22, 175));
-                    if rgba_alpha_edit(ui, &mut color) {
-                        t.background = Some(color);
-                    }
-                });
-            }
-            Dress::Broadcast | Dress::LowerThird if !slide => {
-                let what = if dress == Dress::Broadcast { "Bande derrière le texte" } else { "Boîte derrière le texte" };
-                row(ui, what, |ui| {
-                    let mut on = t.background.is_some();
-                    if ui.checkbox(&mut on, "").changed() {
-                        t.background = on.then_some(Rgba::new(10, 14, 22, 215));
-                    }
-                    match &mut t.background {
-                        Some(color) => {
-                            rgba_alpha_edit(ui, color);
-                        }
-                        None => {
-                            ui.label(RichText::new("Le texte seul").font(regular(11.5)).color(FAINT));
-                        }
-                    }
-                });
-            }
-            _ => {}
+        if t.look.has_box() {
+            row(ui, "Couleur de la boîte", |ui| {
+                let mut color = t.background.unwrap_or(Rgba::new(10, 14, 22, 175));
+                if rgba_alpha_edit(ui, &mut color) {
+                    t.background = Some(color);
+                }
+            });
         }
         row(ui, "Alignement", |ui| {
             widgets::segmented(
@@ -1352,18 +1255,14 @@ fn tuning_ui(
             widgets::segmented(
                 ui,
                 &mut t.position,
-                &[(BandPosition::Top, "En haut"), (BandPosition::Center, "Au centre"), (BandPosition::Bottom, "En bas")],
+                &[
+                    (BandPosition::Top, "En haut"),
+                    (BandPosition::Center, "Au centre"),
+                    (BandPosition::Bottom, "En bas"),
+                ],
             );
         });
-        if dress == Dress::Broadcast && !slide {
-            ui.label(
-                RichText::new(
-                    "La position vaut pour un bandeau en sous-titre ; en lower third, en panneau ou en carte, sa place reste celle du design.",
-                )
-                .font(regular(11.0))
-                .color(FAINT),
-            );
-        }
+        fine_subtitle_settings(ui, &mut t, &base.subtitles.1);
     });
     if tuning.enabled {
         if t != *tuning {
@@ -1374,7 +1273,7 @@ fn tuning_ui(
             .on_hover_text(format!("Les valeurs de « {name} », le design choisi dans la page Designs"))
             .clicked()
         {
-            *tuning = design_tuning(dress, base);
+            *tuning = Tuning::of_subtitles(&base.subtitles.1);
         }
     } else {
         ui.label(
@@ -1383,6 +1282,98 @@ fn tuning_ui(
                 .color(FAINT),
         );
     }
+}
+
+/// Les réglages fins des sous-titres (place, lignes, lettres, contour, ombre, référence, accent,
+/// entrée). Chaque valeur part de celle du design (`design`) tant qu'elle n'est pas réglée.
+fn fine_subtitle_settings(ui: &mut Ui, t: &mut Tuning, design: &SubtitleStyle) {
+    use po_design::AnimationKind;
+    let f = &mut t.subtitle;
+    let from = po_design::tuning::SubtitleTuning::of(design);
+    ui.add_space(6.0);
+    ui.label(RichText::new("PLACE ET LIGNES").font(semibold(10.5)).color(FAINT));
+    row(ui, "Largeur utile (% de l'écran)", |ui| {
+        let mut v = f.width.or(from.width).unwrap_or(80.0);
+        if ui.add(egui::Slider::new(&mut v, 30.0..=100.0).integer()).changed() {
+            f.width = Some(v);
+        }
+    });
+    row(ui, "Marge du bord (% de la hauteur)", |ui| {
+        let mut v = f.margin.or(from.margin).unwrap_or(7.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=25.0).step_by(0.5)).changed() {
+            f.margin = Some(v);
+        }
+    });
+    row(ui, "Lignes à pleine taille", |ui| {
+        let mut v = f.max_lines.or(from.max_lines).unwrap_or(2);
+        if ui.add(egui::Slider::new(&mut v, 1..=3)).changed() {
+            f.max_lines = Some(v);
+        }
+    });
+    row(ui, "Interligne", |ui| {
+        let mut v = f.line_height.or(from.line_height).unwrap_or(1.25);
+        if ui.add(egui::Slider::new(&mut v, 1.0..=2.0).step_by(0.05)).changed() {
+            f.line_height = Some(v);
+        }
+    });
+    row(ui, "Espacement des lettres (px)", |ui| {
+        let mut v = f.letter_spacing.or(from.letter_spacing).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, -4.0..=20.0).step_by(0.5)).changed() {
+            f.letter_spacing = Some(v);
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("LETTRES ET DÉTAILS").font(semibold(10.5)).color(FAINT));
+    row(ui, "Contour des lettres (px, 0 : aucun)", |ui| {
+        let mut v = f.outline.or(from.outline).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=12.0).step_by(0.5)).changed() {
+            f.outline = Some(v);
+        }
+    });
+    row(ui, "Ombre des lettres (flou, 0 : aucune)", |ui| {
+        let mut v = f.shadow.or(from.shadow).unwrap_or(0.0);
+        if ui.add(egui::Slider::new(&mut v, 0.0..=40.0).integer()).changed() {
+            f.shadow = Some(v);
+        }
+    });
+    row(ui, "Référence sous le texte", |ui| {
+        let mut v = f.show_reference.or(from.show_reference).unwrap_or(true);
+        if ui.checkbox(&mut v, "Afficher « Jean 3:16 », le cantique ou la prédication").changed() {
+            f.show_reference = Some(v);
+        }
+    });
+    row(ui, "Accent (filet, liseré, étiquette)", |ui| {
+        let current = f.accent.or(from.accent).flatten();
+        let mut on = current.is_some();
+        if ui.checkbox(&mut on, "").changed() {
+            f.accent = Some(on.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e)));
+        }
+        if let Some(mut color) = current
+            && rgba_alpha_edit(ui, &mut color)
+        {
+            f.accent = Some(Some(color));
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("ENTRÉE D'UN NOUVEAU SLIDE").font(semibold(10.5)).color(FAINT));
+    row(ui, "Animation", |ui| {
+        let mut v = f.entrance.or(from.entrance).unwrap_or(AnimationKind::None);
+        let before = v;
+        widgets::segmented(
+            ui,
+            &mut v,
+            &[(AnimationKind::None, "Aucune"), (AnimationKind::Fade, "Fondu"), (AnimationKind::Slide, "Glissement")],
+        );
+        if v != before {
+            f.entrance = Some(v);
+        }
+    });
+    row(ui, "Durée de l'entrée (ms)", |ui| {
+        let mut v = f.entrance_ms.or(from.entrance_ms).unwrap_or(400);
+        if ui.add(egui::Slider::new(&mut v, 100..=2000).step_by(50.0)).changed() {
+            f.entrance_ms = Some(v);
+        }
+    });
 }
 
 /// Slides : le découpage des longs textes et des strophes.
@@ -1412,136 +1403,6 @@ fn slides_tab(ui: &mut Ui, draft: &mut Settings) {
 }
 
 /// Sorties HDMI : la couleur de clé, la taille et la position du texte, le démarrage.
-/// Projection Web : l'écran Web de salle reprend toujours la projection de la salle (un seul réglage
-/// à la source) ; ces réglages l'ajustent pour les téléviseurs, la salle annexe ou OBS.
-fn web_tab(ui: &mut Ui, draft: &mut Settings) {
-    use po_design::web::{Inherit, WebBackground, WebProjection};
-    use po_design::{Align, VerticalPosition};
-
-    let before = WebProjection::from_section(draft.other.get(SECTION_3));
-    let mut web = before.clone();
-    // Un choix « comme la salle » ou une valeur propre au Web.
-    fn inherit<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut Inherit<T>, options: &[(T, &str)]) {
-        let label = match value {
-            Inherit::Room => "Comme la salle",
-            Inherit::Set(v) => options.iter().find(|(o, _)| o == v).map_or("Comme la salle", |(_, l)| *l),
-        };
-        egui::ComboBox::from_id_salt(id).selected_text(label).width(200.0).show_ui(ui, |ui| {
-            if ui.selectable_label(*value == Inherit::Room, "Comme la salle").clicked() {
-                *value = Inherit::Room;
-            }
-            for (option, name) in options {
-                if ui.selectable_label(*value == Inherit::Set(*option), *name).clicked() {
-                    *value = Inherit::Set(*option);
-                }
-            }
-        });
-    }
-    group(
-        ui,
-        "Projection Web",
-        "L'écran Web « Salle » (bouton Web de la régie) montre la projection de la salle : même design, mêmes \
-         changements. Ces réglages ne touchent que le Web ; « Comme la salle » garde le réglage de la projection.",
-        |ui| {
-            row(ui, "Taille du texte", |ui| {
-                ui.add(egui::Slider::new(&mut web.text_scale, 50.0..=200.0).step_by(5.0).suffix(" %"));
-            });
-            row(ui, "Marge en plus", |ui| {
-                ui.add(egui::Slider::new(&mut web.extra_margin, 0.0..=200.0).step_by(5.0).suffix(" px (en 1080p)"));
-            });
-            row(ui, "Position du texte", |ui| {
-                inherit(
-                    ui,
-                    "web-position",
-                    &mut web.position,
-                    &[
-                        (VerticalPosition::Top, "En haut"),
-                        (VerticalPosition::Center, "Au centre"),
-                        (VerticalPosition::Bottom, "En bas"),
-                    ],
-                );
-            });
-            row(ui, "Alignement", |ui| {
-                inherit(
-                    ui,
-                    "web-align",
-                    &mut web.align,
-                    &[(Align::Left, "À gauche"), (Align::Center, "Centré"), (Align::Right, "À droite")],
-                );
-            });
-            row(ui, "Référence", |ui| {
-                inherit(ui, "web-reference", &mut web.show_reference, &[(true, "Affichée"), (false, "Masquée")]);
-            });
-            row(ui, "Majuscules", |ui| {
-                inherit(ui, "web-majuscules", &mut web.uppercase, &[(true, "Oui"), (false, "Non")]);
-            });
-            row(ui, "Ombre du texte", |ui| {
-                inherit(ui, "web-ombre", &mut web.shadow, &[(true, "Oui"), (false, "Non")]);
-            });
-            row(ui, "Fond", |ui| {
-                let label = match web.background {
-                    WebBackground::Room => "Comme la salle",
-                    WebBackground::Color(_) => "Couleur unie",
-                    WebBackground::Transparent => "Transparent (sur une vidéo)",
-                };
-                egui::ComboBox::from_id_salt("web-fond").selected_text(label).width(200.0).show_ui(ui, |ui| {
-                    if ui.selectable_label(web.background == WebBackground::Room, "Comme la salle").clicked() {
-                        web.background = WebBackground::Room;
-                    }
-                    if ui.selectable_label(matches!(web.background, WebBackground::Color(_)), "Couleur unie").clicked()
-                        && !matches!(web.background, WebBackground::Color(_))
-                    {
-                        web.background = WebBackground::Color(Rgba::rgb(8, 12, 20));
-                    }
-                    if ui
-                        .selectable_label(web.background == WebBackground::Transparent, "Transparent (sur une vidéo)")
-                        .clicked()
-                    {
-                        web.background = WebBackground::Transparent;
-                    }
-                });
-                if let WebBackground::Color(mut color) = web.background
-                    && rgba_edit(ui, &mut color)
-                {
-                    web.background = WebBackground::Color(color);
-                }
-            });
-            if web.background == WebBackground::Room {
-                row(ui, "Assombrir l'image de fond", |ui| {
-                    let mut percent = (web.dimmer * 100.0).round();
-                    if ui.add(egui::Slider::new(&mut percent, 0.0..=85.0).step_by(5.0).suffix(" %")).changed() {
-                        web.dimmer = percent / 100.0;
-                    }
-                });
-            }
-            row(ui, "Transitions", |ui| {
-                ui.checkbox(
-                    &mut web.transitions,
-                    "Celles de la salle (décochées : changement immédiat, pour un écran lent)",
-                );
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if widgets::button(ui, None, "Comme la salle partout", widgets::Tone::Secondary)
-                    .on_hover_text("Remet tous les réglages Web sur ceux de la projection de la salle")
-                    .clicked()
-                {
-                    web = WebProjection::default();
-                }
-                let note = if web.is_room() {
-                    "L'écran Web montre exactement la projection de la salle."
-                } else {
-                    "L'écran Web reprend la projection de la salle, avec ces ajustements."
-                };
-                ui.label(RichText::new(note).font(regular(11.5)).color(FAINT));
-            });
-        },
-    );
-    if web != before {
-        set_3(draft, po_design::web::KEY, web.to_value());
-    }
-}
-
 fn outputs_tab(ui: &mut Ui, draft: &mut Settings, screens: &[String]) {
     group(
         ui,
@@ -1867,7 +1728,7 @@ fn obs_section(
         row(ui, "Scène quand un slide passe au direct", |ui| scene_choice(ui, "obs-direct", &mut o.scene_on_live));
         row(ui, "Scène quand le texte est masqué", |ui| scene_choice(ui, "obs-masque", &mut o.scene_on_hide));
         if !scenes.is_empty() {
-            row(ui, "Source « Project-On » (écran Diffusion)", |ui| {
+            row(ui, "Source « Project-On » (écran des sous-titres)", |ui| {
                 if source_scene.is_empty() || !scenes.contains(source_scene) {
                     *source_scene = scenes[0].clone();
                 }

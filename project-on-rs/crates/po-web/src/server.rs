@@ -13,10 +13,10 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
-use po_design::graphics::{LowerThirdStyle, LowerThirdText, SubtitleStyle};
-use po_design::{Animation, Band, Rgba, RoomDesign, SlideSource};
-use po_layout::graphics::{graphic_frame, layout_lower_third, layout_subtitle_with_reference, test_pattern};
-use po_layout::{DisplayList, Fonts, Item, Slide, layout_band, layout_room, layout_stage};
+use po_design::graphics::SubtitleStyle;
+use po_design::{Animation, Rgba, SlideSource};
+use po_layout::graphics::{layout_subtitle_with_reference, test_pattern};
+use po_layout::{DisplayList, Fonts, Item, Slide};
 use po_render::Renderer;
 use tokio::sync::{oneshot, watch};
 
@@ -24,57 +24,15 @@ use crate::access::{self, Access, COOKIE};
 use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use crate::screens::{PRESETS, Registry, ScreenInfo, ScreenKind};
 
-/// Tout ce qui, en plus du slide au direct, décide de ce que montrent les écrans.
+/// Tout ce qui, en plus du slide au direct, décide de ce que montrent les écrans. Les sorties Web,
+/// NDI et HDMI ne montrent que les **sous-titres** (demande du 18 décembre 2026 : plus d'écran de
+/// salle, de bandeau, de lower third ni de retour de scène).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Context {
-    /// Le design des écrans Web « salle » : celui de la projection de la salle, ajusté par les
-    /// réglages de la projection Web ; sans fond, l'écran devient transparent.
-    pub design: RoomDesign,
-    /// Le design des sorties de diffusion (écran Web « diffusion », NDI, HDMI).
-    pub broadcast: Look,
-    /// Le slide suivant (retour de scène).
-    pub next: Option<Slide>,
-    /// Le texte est masqué (le fond reste).
+    /// Le texte est masqué : les sous-titres disparaissent.
     pub hidden: bool,
-    /// L'heure affichée sur le retour de scène (« 10:42 »).
-    pub clock: String,
-    /// Le déroulé du culte, pour le retour de scène (« Prédication · 12:00 restantes »).
-    pub status: String,
-    /// Le lower third de la diffusion (affiché, ou en train d'entrer ou de sortir).
-    pub lower_third: Option<Overlay>,
-    /// Le sous-titre affiché (écrans « sous-titres ») ; `None` : sous-titres masqués.
+    /// Le sous-titre affiché ; `None` : sous-titres masqués.
     pub subtitle: Option<(SubtitleStyle, String)>,
-}
-
-/// Un écran de salle sans fond (réglé « transparent » dans la projection Web) : ni couleur, ni
-/// dégradé, ni image.
-pub fn room_transparent(design: &RoomDesign) -> bool {
-    design.background.color.alpha() == 0.0 && design.background.gradient.is_none() && design.background.image.is_none()
-}
-
-/// Le design des sorties de diffusion, choisi dans la page Designs : un bandeau, ou un design de
-/// slide plein écran dont le texte est posé sur un fond transparent (la projection de la salle
-/// garde son propre design).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Look {
-    Band(Band),
-    Slide(RoomDesign),
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Look::Band(Band::default())
-    }
-}
-
-impl Look {
-    /// La transition entre deux slides.
-    pub fn animation(&self) -> Animation {
-        match self {
-            Look::Band(band) => band.animation,
-            Look::Slide(design) => design.animation,
-        }
-    }
 }
 
 /// Les ajustements propres à une sortie HDMI (`HdmiSettings` de la 2.8) : la taille du texte
@@ -122,66 +80,6 @@ impl Adjust {
     }
 }
 
-/// Un lower third et son animation : il entre (`shown`) ou sort depuis `since`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Overlay {
-    pub style: LowerThirdStyle,
-    pub text: LowerThirdText,
-    pub shown: bool,
-    pub since: Instant,
-}
-
-/// L'état d'un habillage à un instant : ses éléments, et quand le redessiner.
-pub struct OverlayFrame {
-    pub items: Vec<Item>,
-    /// `Some(délai)` : l'habillage bouge (ou sortira de lui-même) ; `None` : il est immobile.
-    pub next: Option<Duration>,
-}
-
-/// Une image à 30 images par seconde pendant les animations.
-const ANIMATION_TICK: Duration = Duration::from_millis(33);
-
-impl Overlay {
-    /// L'habillage à l'instant `now`, mis en page pour `width` × `height`.
-    pub fn frame(&self, fonts: &mut Fonts, width: f32, height: f32, now: Instant) -> OverlayFrame {
-        let graphic = layout_lower_third(fonts, &self.text, &self.style, width, height);
-        let motion = &self.style.motion;
-        let duration = Duration::from_millis(u64::from(motion.duration_ms.max(1)));
-        let elapsed = now.saturating_duration_since(self.since);
-        let progress = |d: Duration| (d.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-        if !self.shown {
-            return if elapsed < duration {
-                OverlayFrame {
-                    items: graphic_frame(&graphic, motion, progress(elapsed), false),
-                    next: Some(ANIMATION_TICK),
-                }
-            } else {
-                OverlayFrame { items: Vec::new(), next: None }
-            };
-        }
-        if elapsed < duration {
-            return OverlayFrame {
-                items: graphic_frame(&graphic, motion, progress(elapsed), true),
-                next: Some(ANIMATION_TICK),
-            };
-        }
-        // Affiché : jusqu'au masquage, ou pendant la durée choisie, puis il sort de lui-même.
-        if self.style.hold_ms == 0 {
-            return OverlayFrame { items: graphic.items(), next: None };
-        }
-        let hold = Duration::from_millis(u64::from(self.style.hold_ms));
-        if elapsed < duration + hold {
-            return OverlayFrame { items: graphic.items(), next: Some(duration + hold - elapsed) };
-        }
-        let out = elapsed - duration - hold;
-        if out < duration {
-            OverlayFrame { items: graphic_frame(&graphic, motion, progress(out), false), next: Some(ANIMATION_TICK) }
-        } else {
-            OverlayFrame { items: Vec::new(), next: None }
-        }
-    }
-}
-
 /// Ce qui est au direct.
 #[derive(Debug, Clone)]
 pub struct Program {
@@ -211,12 +109,44 @@ impl Program {
         self.seq == other.seq
             && a.hidden == b.hidden
             && match kind {
-                ScreenKind::Room => a.design == b.design,
-                ScreenKind::Broadcast => a.broadcast == b.broadcast && a.lower_third == b.lower_third,
                 ScreenKind::Subtitles => a.subtitle == b.subtitle,
-                ScreenKind::Stage => a.next == b.next && a.clock == b.clock && a.status == b.status,
             }
     }
+}
+
+/// Une image à 30 images par seconde pendant l'entrée des sous-titres.
+const ENTRANCE_TICK: Duration = Duration::from_millis(33);
+
+/// Les sous-titres à l'instant `now` de leur entrée (depuis `since`, le passage au direct) : le
+/// groupe à dessiner et quand redessiner ; `None` : pas d'entrée, ou elle est finie.
+fn entrance(
+    style: &SubtitleStyle,
+    list: &DisplayList,
+    since: Instant,
+    now: Instant,
+    height: f32,
+) -> Option<(po_layout::Group, Duration)> {
+    use po_design::AnimationKind;
+    let animation = style.entrance;
+    if animation.kind == AnimationKind::None || animation.duration_ms == 0 || list.items.is_empty() {
+        return None;
+    }
+    let duration = Duration::from_millis(u64::from(animation.duration_ms));
+    let elapsed = now.saturating_duration_since(since);
+    if elapsed >= duration {
+        return None;
+    }
+    let t = elapsed.as_secs_f32() / duration.as_secs_f32();
+    // Une arrivée douce : rapide au début, posée à la fin.
+    let p = 1.0 - (1.0 - t).powi(3);
+    let mut group = po_layout::Group::plain(list.items.clone());
+    group.opacity = p;
+    if animation.kind == AnimationKind::Slide {
+        // Le glissement vient du bord le plus proche : du bas pour des sous-titres en bas.
+        let rise = 0.04 * height * (1.0 - p);
+        group.dy = if style.position == po_design::BandPosition::Top { -rise } else { rise };
+    }
+    Some((group, ENTRANCE_TICK))
 }
 
 /// Un fichier de police servi aux navigateurs.
@@ -275,11 +205,9 @@ impl Hub {
         })
     }
 
-    /// Met un slide au direct avec ce design de salle : tous les écrans le reçoivent. Renvoie son
-    /// numéro.
-    pub fn publish(&self, slide: Slide, design: RoomDesign) -> u64 {
-        let mut context = self.program.borrow().context.clone();
-        context.design = design;
+    /// Met un slide au direct : tous les écrans le reçoivent. Renvoie son numéro.
+    pub fn publish(&self, slide: Slide) -> u64 {
+        let context = self.program.borrow().context.clone();
         self.update(Some(slide), context)
     }
 
@@ -398,8 +326,8 @@ impl Hub {
         self.layout_at(program, kind, width, height, Instant::now()).0
     }
 
-    /// La liste d'affichage à l'instant `now` (le lower third peut être en mouvement), et quand la
-    /// redessiner.
+    /// La liste d'affichage à l'instant `now`, et quand la redessiner (pendant l'entrée des
+    /// sous-titres).
     pub fn layout_at(
         &self,
         program: &Program,
@@ -411,59 +339,24 @@ impl Hub {
         // Un fil qui a paniqué en tenant le verrou ne doit pas éteindre les écrans.
         let mut fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
         let c = &program.context;
-        let mut next = None;
+        let mut next: Option<Duration> = None;
         let list = match kind {
-            ScreenKind::Room => {
-                let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
-                let mut probe = |list: &DisplayList, zone: [f32; 4]| renderer.backdrop_luminance(list, zone);
-                let mut list = layout_room(&mut fonts, &program.slide, &c.design, width, height, &mut probe);
-                if room_transparent(&c.design) {
-                    // Le texte seul, sur la vidéo ; une image seule (une affiche) reste visible.
-                    let image_alone = program.slide.background.is_some() && list.items.is_empty();
-                    if !image_alone {
-                        list.backdrop.clear();
-                    }
-                    list.background = Rgba::TRANSPARENT;
-                }
-                list
-            }
-            ScreenKind::Broadcast => {
-                let mut list = match &c.broadcast {
-                    Look::Band(band) => layout_band(&mut fonts, &program.slide, band, width, height),
-                    Look::Slide(design) => {
-                        let mut renderer = self.renderer.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut probe = |list: &DisplayList, zone: [f32; 4]| renderer.backdrop_luminance(list, zone);
-                        let mut list = layout_room(&mut fonts, &program.slide, design, width, height, &mut probe);
-                        // Le texte seul, posé sur la vidéo : le fond du design s'efface. Une image
-                        // seule (une affiche, une photo) reste visible.
-                        let image_alone = program.slide.background.is_some() && list.items.is_empty();
-                        if !image_alone {
-                            list.backdrop.clear();
-                        }
-                        list.background = Rgba::TRANSPARENT;
-                        list
-                    }
-                };
-                if let Some(overlay) = &c.lower_third {
-                    let frame = overlay.frame(&mut fonts, width, height, now);
-                    list.overlay = frame.items;
-                    next = frame.next;
-                }
-                list
-            }
             ScreenKind::Subtitles => {
                 let mut list = DisplayList::blank(width, height, Rgba::TRANSPARENT);
-                if let Some((style, text)) = &c.subtitle {
+                if let Some((style, text)) = c.subtitle.as_ref().filter(|_| !c.hidden) {
                     // La référence du slide au direct, en petit sous le texte.
                     let reference = &program.slide.reference;
                     let graphic = layout_subtitle_with_reference(&mut fonts, text, reference, style, width, height);
                     list.stage = graphic.rect;
                     list.items = graphic.items();
+                    // L'entrée d'un nouveau slide (fondu ou glissement), la même sur le Web, en NDI
+                    // et en HDMI : une image toutes les 33 ms jusqu'à la fin.
+                    if let Some((group, again)) = entrance(style, &list, program.at, now, height) {
+                        list.items = vec![Item::Group(group)];
+                        next = Some(again);
+                    }
                 }
                 list
-            }
-            ScreenKind::Stage => {
-                layout_stage(&mut fonts, &program.slide, c.next.as_ref(), &c.clock, &c.status, c.hidden, width, height)
             }
         };
         (list, next)
@@ -518,16 +411,9 @@ impl Hub {
         let (mut list, next) = self.layout_at(program, kind, width, height, Instant::now());
         self.share_images(&mut list.backdrop);
         self.share_images(&mut list.items);
-        let c = &program.context;
-        let (animation, hidden): (Option<Animation>, bool) = match kind {
-            ScreenKind::Room => (Some(c.design.animation), c.hidden),
-            ScreenKind::Broadcast => (Some(c.broadcast.animation()), c.hidden),
-            // Les sous-titres changent sans transition ; masqués, ils ne sont pas envoyés.
-            ScreenKind::Subtitles => (None, false),
-            // Le retour de scène change sans transition, et montre le texte même masqué.
-            ScreenKind::Stage => (None, false),
-        };
-        let transparent = kind.transparent() || (kind == ScreenKind::Room && room_transparent(&c.design));
+        // Les sous-titres changent sans transition ; masqués, ils ne sont pas envoyés.
+        let (animation, hidden): (Option<Animation>, bool) = (None, false);
+        let transparent = kind.transparent();
         let text =
             serde_json::to_string(&ServerMessage::Frame { seq: program.seq, list, animation, hidden, transparent })
                 .unwrap_or_default();
@@ -712,11 +598,11 @@ async fn screen_js() -> Response {
         .into_response()
 }
 
-/// `/obs` (2.8) : la diffusion, avec les mêmes paramètres.
+/// `/obs` (2.8) : les sous-titres, avec les mêmes paramètres.
 async fn obs(RawQuery(query): RawQuery) -> Redirect {
     match query.filter(|q| !q.is_empty()) {
-        Some(q) => Redirect::temporary(&format!("/ecran/diffusion?{q}")),
-        None => Redirect::temporary("/ecran/diffusion"),
+        Some(q) => Redirect::temporary(&format!("/ecran/sous-titres?{q}")),
+        None => Redirect::temporary("/ecran/sous-titres"),
     }
 }
 

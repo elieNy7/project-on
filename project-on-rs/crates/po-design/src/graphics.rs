@@ -274,6 +274,8 @@ const ORANGE: Rgba = Rgba::rgb(0xf2, 0x8c, 0x45);
 const WHITE: Rgba = Rgba::WHITE;
 const SOFT: Rgba = Rgba::new(255, 255, 255, 200);
 const SHADE: Rgba = Rgba::new(0, 0, 0, 150);
+/// Le texte foncé des sous-titres clairs (« Clair », « Surligneur »).
+const INK: Rgba = Rgba::rgb(0x14, 0x18, 0x22);
 
 impl LowerThirdStyle {
     fn base(purpose: Purpose) -> Self {
@@ -408,15 +410,53 @@ pub enum SubtitleLook {
     /// Une bande sur toute la largeur de l'image, soulignée d'un filet en haut (comme un bandeau
     /// d'information).
     Bar,
+    /// Un dégradé sur toute la largeur, du transparent au sombre vers le bord de l'image (comme
+    /// au cinéma) : pas de boîte visible, le texte reste lisible sur une vidéo claire.
+    Cinema,
+    /// Une boîte sombre aux coins droits, avec un filet vertical sur le côté du texte (comme une
+    /// chaîne d'information moderne).
+    SideBar,
+    /// Une boîte aux bouts tout ronds, comme une pastille.
+    Pill,
+    /// Une boîte claire et du texte foncé : très lisible sur une vidéo sombre.
+    Light,
+    /// Une boîte dorée derrière chaque ligne, le texte foncé (comme surligné au marqueur).
+    Highlight,
+    /// Une boîte de verre fumé, arrondie, avec un reflet en haut.
+    Glass,
+    /// Le texte seul, auréolé d'une lueur dorée.
+    Neon,
+    /// Une boîte sombre cernée d'un liseré doré.
+    Framed,
+    /// Une boîte en dégradé de deux couleurs (bleu vers violet).
+    Gradient,
+    /// Le texte seul, souligné d'un trait doré de sa largeur.
+    Underline,
+    /// Une bande sombre qui s'efface vers les deux côtés de l'image.
+    FadedBand,
+    /// Une boîte sombre pour le texte, et la référence dans une étiquette dorée dessous.
+    Tag,
 }
 
 impl SubtitleLook {
-    pub const ALL: [SubtitleLook; 5] = [
+    pub const ALL: [SubtitleLook; 17] = [
         SubtitleLook::Transparent,
         SubtitleLook::Translucent,
         SubtitleLook::Outline,
         SubtitleLook::BoxPerLine,
         SubtitleLook::Bar,
+        SubtitleLook::Cinema,
+        SubtitleLook::SideBar,
+        SubtitleLook::Pill,
+        SubtitleLook::Light,
+        SubtitleLook::Highlight,
+        SubtitleLook::Glass,
+        SubtitleLook::Neon,
+        SubtitleLook::Framed,
+        SubtitleLook::Gradient,
+        SubtitleLook::Underline,
+        SubtitleLook::FadedBand,
+        SubtitleLook::Tag,
     ];
 
     pub fn label(self) -> &'static str {
@@ -426,12 +466,33 @@ impl SubtitleLook {
             SubtitleLook::Outline => "Contour",
             SubtitleLook::BoxPerLine => "Boîte par ligne",
             SubtitleLook::Bar => "Bande pleine largeur",
+            SubtitleLook::Cinema => "Fondu cinéma",
+            SubtitleLook::SideBar => "Filet latéral",
+            SubtitleLook::Pill => "Capsule",
+            SubtitleLook::Light => "Clair",
+            SubtitleLook::Highlight => "Surligneur",
+            SubtitleLook::Glass => "Verre fumé",
+            SubtitleLook::Neon => "Néon",
+            SubtitleLook::Framed => "Cadre doré",
+            SubtitleLook::Gradient => "Dégradé",
+            SubtitleLook::Underline => "Souligné",
+            SubtitleLook::FadedBand => "Bande fondue",
+            SubtitleLook::Tag => "Étiquette",
         }
     }
 
     /// Une boîte ou une bande derrière le texte (sa couleur compte).
     pub fn has_box(self) -> bool {
-        matches!(self, SubtitleLook::Translucent | SubtitleLook::BoxPerLine | SubtitleLook::Bar)
+        !matches!(
+            self,
+            SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon | SubtitleLook::Underline
+        )
+    }
+
+    /// Du texte foncé sur une boîte claire ou colorée : changer d'apparence vers ou depuis
+    /// celle-ci change aussi la couleur du texte (sinon il disparaîtrait dans sa boîte).
+    pub fn dark_text(self) -> bool {
+        matches!(self, SubtitleLook::Light | SubtitleLook::Highlight)
     }
 }
 
@@ -444,6 +505,15 @@ pub const REFERENCE_SCALE: f32 = 0.56;
 
 fn reference_scale() -> f32 {
     REFERENCE_SCALE
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// L'entrée des sous-titres d'un nouveau slide : aucune par défaut (ils changent d'un coup).
+pub fn no_entrance() -> crate::Animation {
+    crate::Animation { kind: crate::AnimationKind::None, duration_ms: 400, direction: Direction::Up }
 }
 
 /// Le style des sous-titres. Les champs ajoutés après la 3.0.1 ont une valeur par défaut : les
@@ -473,6 +543,12 @@ pub struct SubtitleStyle {
     /// Le filet : entre le texte et la référence, ou en haut de la bande pleine largeur.
     #[serde(default)]
     pub accent: Option<Rgba>,
+    /// La référence du slide (« Jean 3:16 ») en petit sous le texte.
+    #[serde(default = "yes")]
+    pub show_reference: bool,
+    /// L'entrée des sous-titres quand un slide passe au direct : aucune, fondu ou glissement.
+    #[serde(default = "no_entrance")]
+    pub entrance: crate::Animation,
 }
 
 impl SubtitleStyle {
@@ -482,14 +558,52 @@ impl SubtitleStyle {
         match look {
             SubtitleLook::Transparent => font.shadow = Some((Rgba::new(0, 0, 0, 220), 10.0)),
             SubtitleLook::Outline => font.outline = Some((Rgba::BLACK, 3.0)),
+            // Le dégradé laisse passer la vidéo en haut : une ombre douce aide les lettres.
+            SubtitleLook::Cinema => font.shadow = Some((Rgba::new(0, 0, 0, 170), 8.0)),
+            SubtitleLook::Glass => font.shadow = Some((Rgba::new(0, 0, 0, 120), 6.0)),
+            SubtitleLook::Light | SubtitleLook::Highlight => font.color = INK,
             SubtitleLook::Translucent | SubtitleLook::BoxPerLine | SubtitleLook::Bar => {}
+            // La lueur : l'ombre du texte, dorée et large.
+            SubtitleLook::Neon => font.shadow = Some((GOLD.with_alpha(0.85), 18.0)),
+            SubtitleLook::Underline => font.shadow = Some((Rgba::new(0, 0, 0, 200), 10.0)),
+            SubtitleLook::SideBar | SubtitleLook::Pill => {}
+            SubtitleLook::Framed | SubtitleLook::Gradient | SubtitleLook::FadedBand | SubtitleLook::Tag => {}
         }
         // Le bleu nuit et l'or de Project-On : une boîte sombre et douce, la référence et le filet
         // dorés. Sans boîte, la référence reste blanche (plus lisible sur la vidéo).
         let box_color = match look {
             SubtitleLook::BoxPerLine => Rgba::new(0, 0, 0, 200),
-            SubtitleLook::Bar => Rgba::new(10, 14, 22, 215),
+            SubtitleLook::Bar | SubtitleLook::SideBar => Rgba::new(10, 14, 22, 215),
+            SubtitleLook::Cinema => Rgba::new(0, 0, 0, 200),
+            SubtitleLook::Pill => Rgba::new(14, 20, 36, 205),
+            SubtitleLook::Light => Rgba::new(250, 248, 242, 240),
+            SubtitleLook::Highlight => GOLD.with_alpha(0.96),
+            SubtitleLook::Glass => Rgba::new(24, 32, 56, 150),
+            SubtitleLook::Framed => Rgba::new(12, 16, 26, 238),
+            SubtitleLook::Gradient => Rgba::new(30, 58, 138, 230),
+            SubtitleLook::FadedBand => Rgba::new(6, 10, 18, 215),
+            SubtitleLook::Tag => Rgba::new(10, 14, 22, 215),
             _ => Rgba::new(10, 14, 22, 175),
+        };
+        let reference_color = match look {
+            SubtitleLook::Light => Some(Rgba::rgb(0x8a, 0x64, 0x1c)),
+            SubtitleLook::Highlight => Some(INK),
+            SubtitleLook::Cinema | SubtitleLook::Underline => None,
+            SubtitleLook::Neon => Some(GOLD),
+            SubtitleLook::Gradient => Some(Rgba::new(255, 255, 255, 225)),
+            SubtitleLook::Tag => Some(INK),
+            _ => look.has_box().then_some(GOLD),
+        };
+        let accent = match look {
+            SubtitleLook::Translucent | SubtitleLook::Bar | SubtitleLook::SideBar | SubtitleLook::Glass => {
+                Some(GOLD.with_alpha(0.9))
+            }
+            SubtitleLook::Light => Some(Rgba::rgb(0xc8, 0x95, 0x3a)),
+            // Le liseré du cadre, le trait souligné, l'étiquette de la référence.
+            SubtitleLook::Framed | SubtitleLook::Underline | SubtitleLook::Tag => Some(GOLD),
+            // La seconde couleur du dégradé.
+            SubtitleLook::Gradient => Some(Rgba::new(124, 58, 237, 230)),
+            _ => None,
         };
         SubtitleStyle {
             look,
@@ -498,11 +612,14 @@ impl SubtitleStyle {
             position: BandPosition::Bottom,
             max_lines: 2,
             width: 80.0,
-            margin: 7.0,
-            align: Align::Center,
-            reference_color: look.has_box().then_some(GOLD),
+            margin: if look == SubtitleLook::Cinema { 6.0 } else { 7.0 },
+            // Le filet latéral se lit mieux le texte collé à lui, à gauche.
+            align: if look == SubtitleLook::SideBar { Align::Left } else { Align::Center },
+            reference_color,
             reference_scale: REFERENCE_SCALE,
-            accent: matches!(look, SubtitleLook::Translucent | SubtitleLook::Bar).then_some(GOLD.with_alpha(0.9)),
+            accent,
+            show_reference: true,
+            entrance: no_entrance(),
         }
     }
 
@@ -519,6 +636,9 @@ impl SubtitleStyle {
     /// de la nouvelle (la police, la taille, la couleur du texte et la place restent).
     pub fn set_look(&mut self, look: SubtitleLook) {
         let fresh = SubtitleStyle::new(look);
+        if self.look.dark_text() != look.dark_text() {
+            self.font.color = fresh.font.color;
+        }
         self.look = look;
         self.font.shadow = fresh.font.shadow;
         self.font.outline = fresh.font.outline;
@@ -539,6 +659,18 @@ pub fn builtin_subtitles() -> Vec<(&'static str, &'static str, SubtitleStyle)> {
                 SubtitleLook::Outline => "st-contour",
                 SubtitleLook::BoxPerLine => "st-boite-par-ligne",
                 SubtitleLook::Bar => "st-bande",
+                SubtitleLook::Cinema => "st-fondu-cinema",
+                SubtitleLook::SideBar => "st-filet-lateral",
+                SubtitleLook::Pill => "st-capsule",
+                SubtitleLook::Light => "st-clair",
+                SubtitleLook::Highlight => "st-surligneur",
+                SubtitleLook::Glass => "st-verre-fume",
+                SubtitleLook::Neon => "st-neon",
+                SubtitleLook::Framed => "st-cadre-dore",
+                SubtitleLook::Gradient => "st-degrade",
+                SubtitleLook::Underline => "st-souligne",
+                SubtitleLook::FadedBand => "st-bande-fondue",
+                SubtitleLook::Tag => "st-etiquette",
             };
             (id, look.label(), SubtitleStyle::new(look))
         })
@@ -604,5 +736,17 @@ mod tests {
         assert!(style.accent.is_some() && style.look.has_box());
         style.set_look(SubtitleLook::Outline);
         assert!(style.font.outline.is_some() && style.accent.is_none() && !style.look.has_box());
+        // Vers une boîte claire, le texte devient foncé ; et redevient clair en repartant.
+        style.set_look(SubtitleLook::Light);
+        assert_eq!(style.font.color, INK);
+        style.set_look(SubtitleLook::Highlight);
+        assert_eq!(style.font.color, INK);
+        style.set_look(SubtitleLook::Glass);
+        assert_eq!(style.font.color, WHITE);
+        // Les modèles : un par apparence, aux identifiants uniques.
+        let mut ids: Vec<_> = builtin_subtitles().iter().map(|(id, ..)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), SubtitleLook::ALL.len());
     }
 }

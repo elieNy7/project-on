@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::graphics::{LowerThirdStyle, SubtitleStyle, builtin_lower_thirds, builtin_subtitles};
+use crate::graphics::{LowerThirdStyle, SubtitleStyle, builtin_subtitles};
 use crate::{
     AnimationKind, Background, Band, IdentificationStyle, ImageFit, Look, ReferencePosition, Rgba, RoomDesign, Shadow,
     VerticalPosition,
 };
 
 /// Les catégories de la bibliothèque, dans l'ordre affiché.
-pub const CATEGORIES: [&str; 7] = ["Louange", "Prédication", "Bible", "Annonces", "Diffusion", "Sous-titres", "Sobres"];
+pub const CATEGORIES: [&str; 6] = ["Louange", "Prédication", "Bible", "Annonces", "Sous-titres", "Sobres"];
 
 /// Ce que décrit un design.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +28,13 @@ pub enum DesignBody {
 }
 
 impl DesignBody {
+    /// Un design encore proposé : le slide de la salle ou les sous-titres. Depuis le 18 décembre
+    /// 2026, les sorties Web, NDI et HDMI ne montrent que les sous-titres : les bandeaux et les lower
+    /// thirds d'avant (dans « Mes designs ») se lisent encore, mais ne sont plus proposés.
+    pub fn offered(&self) -> bool {
+        matches!(self, DesignBody::Room(_) | DesignBody::Subtitles(_))
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self {
             DesignBody::Room(_) => "Salle",
@@ -144,9 +151,9 @@ fn builtin_rooms() -> Vec<(&'static str, &'static str, &'static str, RoomDesign)
     ]
 }
 
-/// Les designs intégrés. `room` et `band` : ceux des réglages de la 2.x (« Mon design 2.x »,
-/// « Mon bandeau 2.x »), en tête de leur catégorie.
-pub fn builtin(room_2x: &RoomDesign, band_2x: &Band) -> Vec<Design> {
+/// Les designs intégrés : les slides de la salle (`room_2x`, celui des réglages de la 2.x, « Mon
+/// design 2.x », en tête) et les sous-titres.
+pub fn builtin(room_2x: &RoomDesign) -> Vec<Design> {
     let design = |id: &str, name: &str, category: &str, body: DesignBody| Design {
         id: id.into(),
         name: name.into(),
@@ -155,24 +162,9 @@ pub fn builtin(room_2x: &RoomDesign, band_2x: &Band) -> Vec<Design> {
         based_on: None,
         body,
     };
-    let mut out = vec![
-        design("salle-2x", "Mon design 2.x", "Prédication", DesignBody::Room(room_2x.clone())),
-        design("bandeau-2x", "Mon bandeau 2.x", "Diffusion", DesignBody::Band(band_2x.clone())),
-    ];
+    let mut out = vec![design("salle-2x", "Mon design 2.x", "Prédication", DesignBody::Room(room_2x.clone()))];
     for (id, name, category, d) in builtin_rooms() {
         out.push(design(id, name, category, DesignBody::Room(d)));
-    }
-    let mut lower = band_2x.clone();
-    lower.layout = crate::BandLayout::LowerThird;
-    out.push(design("bandeau-lower-third", "Bandeau en lower third", "Diffusion", DesignBody::Band(lower)));
-    let mut side = band_2x.clone();
-    side.layout = crate::BandLayout::SidePanel;
-    out.push(design("bandeau-panneau", "Panneau latéral", "Diffusion", DesignBody::Band(side)));
-    let mut card = band_2x.clone();
-    card.layout = crate::BandLayout::FocusCard;
-    out.push(design("bandeau-carte", "Carte", "Diffusion", DesignBody::Band(card)));
-    for (id, name, category, style) in builtin_lower_thirds() {
-        out.push(design(id, name, category, DesignBody::LowerThird(style)));
     }
     for (id, name, style) in builtin_subtitles() {
         out.push(design(id, name, "Sous-titres", DesignBody::Subtitles(style)));
@@ -373,14 +365,14 @@ mod tests {
 
     #[test]
     fn the_library_has_every_kind_and_category() {
-        let list = builtin(&RoomDesign::default(), &Band::default());
+        let list = builtin(&RoomDesign::default());
         for category in CATEGORIES {
             assert!(list.iter().any(|d| d.category == category), "{category} vide");
         }
-        let lower = list.iter().filter(|d| matches!(d.body, DesignBody::LowerThird(_))).count();
-        // Bible, cantiques et prédications seulement (plus d'orateur ni d'annonce).
-        assert!(lower >= 10);
-        assert!(list.iter().any(|d| d.id == "bandeau-2x"));
+        // Les slides de la salle et les sous-titres seulement : plus de bandeau ni de lower third.
+        assert!(list.iter().all(|d| d.body.offered()));
+        let subtitles = list.iter().filter(|d| matches!(d.body, DesignBody::Subtitles(_))).count();
+        assert_eq!(subtitles, crate::graphics::SubtitleLook::ALL.len());
         let mut ids: Vec<_> = list.iter().map(|d| d.id.clone()).collect();
         ids.sort();
         ids.dedup();
@@ -393,20 +385,20 @@ mod tests {
     fn my_designs_are_saved_one_file_each_and_come_back() {
         let dir = scratch();
         let mine = MyDesigns::new(&dir);
-        let list = builtin(&RoomDesign::default(), &Band::default());
-        let original = list.iter().find(|d| d.id == "lt-moderne").unwrap();
+        let list = builtin(&RoomDesign::default());
+        let original = list.iter().find(|d| d.id == "st-capsule").unwrap();
         // Dupliquer un design intégré : une copie dans « Mes designs », qui garde son origine.
-        let mut copy = mine.duplicate(original, "Mon orateur").unwrap();
-        assert_eq!(copy.id, "mon-mon-orateur");
-        assert_eq!(copy.based_on.as_deref(), Some("lt-moderne"));
+        let mut copy = mine.duplicate(original, "Mes sous-titres").unwrap();
+        assert_eq!(copy.id, "mon-mes-sous-titres");
+        assert_eq!(copy.based_on.as_deref(), Some("st-capsule"));
         assert!(!copy.builtin);
         // Personnaliser puis enregistrer : même fichier.
-        if let DesignBody::LowerThird(style) = &mut copy.body {
-            style.title.size = 60.0;
+        if let DesignBody::Subtitles(style) = &mut copy.body {
+            style.font.size = 60.0;
         }
         mine.save(&copy).unwrap();
-        let again = mine.duplicate(original, "Mon orateur").unwrap();
-        assert_eq!(again.id, "mon-mon-orateur-2", "un nom déjà pris : un autre fichier");
+        let again = mine.duplicate(original, "Mes sous-titres").unwrap();
+        assert_eq!(again.id, "mon-mes-sous-titres-2", "un nom déjà pris : un autre fichier");
         let (loaded, skipped) = mine.load();
         assert!(skipped.is_empty());
         assert_eq!(loaded.len(), 2);

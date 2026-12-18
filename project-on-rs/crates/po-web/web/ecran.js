@@ -8,13 +8,18 @@
   'use strict';
   const PROTOCOL = __PROTOCOL__;
   const SVG = 'http://www.w3.org/2000/svg';
-  const screenName = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || 'salle');
+  const screenName = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || 'sous-titres');
+  // Sur un téléviseur, `?fond=noir` garde un fond noir derrière les sous-titres (dans OBS ou vMix,
+  // sans ce paramètre, le fond reste transparent).
+  const blackBackground = /(?:^|[?&])fond=noir(?:&|$)/.test(location.search);
+  if (blackBackground) document.body.classList.remove('transparent');
   const svg = document.getElementById('stage');
   let ws = null;
   let retryDelay = 500;
   let token = 0;
   let ids = 0;
   let transparent = document.body.classList.contains('transparent');
+  const wantTransparent = (value) => !!value && !blackBackground;
   const loadedFonts = new Set();
 
   function el(name, attrs) {
@@ -200,7 +205,7 @@
     return Object.assign({ layer, opacity, dx: 0, dy: 0, scale: 1, origin: [0, 0], blur: 0, clip: null }, extra || {});
   }
 
-  // Les couches de contenu au temps t. Sur un écran transparent (bandeau), le glissement est court
+  // Les couches de contenu au temps t. Sur un écran transparent (sous-titres), le glissement est court
   // et fondu : traverser toute la vidéo serait trop.
   function plan(stage, width, height, animation, t) {
     const e = ease(t);
@@ -397,7 +402,7 @@
       }
       return;
     }
-    transparent = !!message.transparent;
+    transparent = wantTransparent(message.transparent);
     document.body.classList.toggle('transparent', transparent);
   }
 
@@ -413,9 +418,9 @@
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'frame') {
-        // Un écran de salle peut passer en fond transparent sans recharger la page.
-        if (typeof message.transparent === 'boolean' && message.transparent !== transparent) {
-          transparent = message.transparent;
+        // Un écran peut passer en fond transparent sans recharger la page (sauf ?fond=noir).
+        if (typeof message.transparent === 'boolean' && wantTransparent(message.transparent) !== transparent) {
+          transparent = wantTransparent(message.transparent);
           document.body.classList.toggle('transparent', transparent);
         }
         show(message);
