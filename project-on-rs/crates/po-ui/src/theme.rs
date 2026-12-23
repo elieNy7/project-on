@@ -70,7 +70,10 @@ pub const BORDER: Color32 = rgb(0x1b, 0x27, 0x42);
 pub const BORDER_STRONG: Color32 = rgb(0x26, 0x36, 0x5a);
 pub const TEXT: Color32 = rgb(0xec, 0xe8, 0xde);
 pub const MUTED: Color32 = rgb(0x94, 0xa0, 0xba);
-pub const FAINT: Color32 = rgb(0x6c, 0x78, 0x93);
+/// Le texte d'appoint : encore lisible (4,5 pour 1) sur un panneau.
+pub const FAINT: Color32 = rgb(0x7d, 0x89, 0xa5);
+/// Le fond d'une ligne choisie : un bleu franc (l'or ne sert qu'au filet, sinon la ligne brunit).
+pub const SELECTION: Color32 = rgb(0x1b, 0x2b, 0x4e);
 /// L'or de la marque : sélection, actions principales.
 pub const ACCENT: Color32 = rgb(0xe8, 0xb5, 0x4f);
 pub const PVW: Color32 = rgb(0x3a, 0xd0, 0x8c);
@@ -276,6 +279,41 @@ pub fn panel_header(ui: &mut egui::Ui, inner: f32, title: &str, right: impl FnOn
     child.label(egui::RichText::new(title.to_uppercase()).font(semibold(10.5)).color(MUTED).extra_letter_spacing(0.6));
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     ui.add_space(8.0);
+}
+
+/// La hauteur de l'en-tête d'une page ([`page_header`]).
+pub const PAGE_HEADER: f32 = 32.0;
+
+/// L'en-tête d'une page de travail : son nom en clair, un détail discret, et ce que `right` ajoute à
+/// droite (ses commandes). Plus haut que la bande d'un panneau, sans capitales : c'est le titre de la
+/// page, écrit une seule fois. `inner` : la marge intérieure du panneau (la bande la déborde).
+pub fn page_header(ui: &mut egui::Ui, inner: f32, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
+    let full = ui.max_rect().expand2(egui::vec2(inner, 0.0));
+    let top = egui::pos2(full.min.x, ui.cursor().min.y);
+    let band = egui::Rect::from_min_size(top, egui::vec2(full.width(), PAGE_HEADER));
+    ui.painter().rect_filled(band, CornerRadius::ZERO, HEADER);
+    ui.painter().hline(band.x_range(), band.max.y - 0.5, Stroke::new(1.0, BORDER));
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), PAGE_HEADER), egui::Sense::hover());
+    let mut child =
+        ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.spacing_mut().item_spacing.x = 8.0;
+    child.add(egui::Label::new(egui::RichText::new(title).font(semibold(13.5)).color(TEXT)).selectable(false));
+    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        right(ui);
+        if !detail.is_empty() {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let text = egui::RichText::new(detail).font(regular(11.5)).color(MUTED);
+                ui.add(egui::Label::new(text).truncate().selectable(false));
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+/// Où s'ouvre une fenêtre de l'application (son bord haut, au milieu) : sous la barre du haut.
+pub fn dialog_pos(ctx: &egui::Context) -> egui::Pos2 {
+    let r = ctx.content_rect();
+    egui::pos2(r.center().x, r.min.y + (r.height() * 0.12).min(90.0))
 }
 
 /// Le reflet du haut d'une carte principale : sans effet depuis la refonte (panneaux plats).

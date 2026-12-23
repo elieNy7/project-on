@@ -392,7 +392,8 @@ pub fn paint_tile(ui: &Ui, rect: Rect, response: &Response, mark: Mark) {
     match mark.color() {
         // Marquée : un fond teinté de sa couleur et un filet plein à gauche.
         Some(c) => {
-            painter.rect_filled(rect, radius, PANEL.lerp_to_gamma(c, 0.12 + 0.04 * t));
+            let fill = if mark == Mark::Selected { SELECTION } else { PANEL.lerp_to_gamma(c, 0.12) };
+            painter.rect_filled(rect, radius, fill.lerp_to_gamma(HOVER, 0.35 * t));
             let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
             painter.rect_filled(bar, CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 }, c);
         }
@@ -404,6 +405,121 @@ pub fn paint_tile(ui: &Ui, rect: Rect, response: &Response, mark: Mark) {
             painter.hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, BORDER.gamma_multiply(0.7)));
         }
     }
+}
+
+/// L'état d'une sortie (Salle, Web, NDI…) dans une barre : un point, un nom et, s'il y en a un, un
+/// détail. Le point est plein et coloré quand elle marche, creux quand elle est arrêtée : l'état se
+/// lit sans la couleur. `label` nomme le bouton pour les lecteurs d'écran.
+pub fn output_chip(ui: &mut Ui, name: &str, detail: &str, on: bool, color: Color32, label: &str) -> Response {
+    let g = galley(ui, name, medium(11.5));
+    let d = (!detail.is_empty()).then(|| galley(ui, detail, regular(11.0)));
+    let detail_w = d.as_ref().map_or(0.0, |d| d.size().x + 6.0);
+    let size = vec2(8.0 + 8.0 + 6.0 + g.size().x + detail_w + 9.0, Size::Normal.height());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let t = hover_t(ui, &response, response.hovered());
+    let painter = ui.painter();
+    let radius = CornerRadius::same(RADIUS);
+    let fill = if on { PANEL.lerp_to_gamma(color, 0.14) } else { Color32::TRANSPARENT };
+    painter.rect_filled(rect, radius, fill.lerp_to_gamma(HOVER, 0.6 * t));
+    let border = if on { color.gamma_multiply(0.5) } else { BORDER.lerp_to_gamma(BORDER_STRONG, t) };
+    painter.rect_stroke(rect, radius, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let center = pos2(rect.min.x + 12.0, rect.center().y);
+    if on {
+        painter.circle_filled(center, 3.5, color);
+    } else {
+        painter.circle_stroke(center, 3.0, Stroke::new(1.2, FAINT));
+    }
+    let x = rect.min.x + 22.0;
+    let width = g.size().x;
+    let ink = if on { TEXT } else { MUTED.lerp_to_gamma(TEXT, t) };
+    painter.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, ink);
+    if let Some(d) = d {
+        painter.galley(pos2(x + width + 6.0, rect.center().y - d.size().y / 2.0), d, MUTED);
+    }
+    response
+}
+
+/// Le titre d'un bloc de réglages ou d'une carte : une phrase, sans capitales forcées.
+pub fn heading(ui: &mut Ui, title: &str, hint: &str) {
+    ui.label(RichText::new(title).font(semibold(13.0)).color(TEXT));
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).font(regular(11.5)).color(MUTED));
+    }
+    ui.add_space(4.0);
+}
+
+/// Ce que montre une carte d'action ([`action_card`]) : une icône, un titre, ce qu'elle fait et son
+/// raccourci (vide : aucun).
+#[derive(Clone, Copy, Debug)]
+pub struct Card<'a> {
+    pub icon: Icon,
+    pub title: &'a str,
+    pub text: &'a str,
+    pub key: &'a str,
+}
+
+/// Une carte d'action, cliquable en entier. `on` : ce qu'elle commande est au direct.
+pub fn action_card(ui: &mut Ui, size: Vec2, card: Card, on: bool, enabled: bool) -> Response {
+    let Card { icon, title, text, key } = card;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, title));
+    let t = hover_t(ui, &response, enabled && response.hovered());
+    let radius = CornerRadius::same(RADIUS);
+    let fill = if on { PANEL.lerp_to_gamma(LIVE, 0.12) } else { SURFACE.lerp_to_gamma(RAISED, t) };
+    let border = if on { LIVE.gamma_multiply(0.7) } else { BORDER.lerp_to_gamma(BORDER_STRONG, t) };
+    ui.painter().rect(rect, radius, fill, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let alpha = if enabled { 1.0 } else { 0.45 };
+    let tint = if on { LIVE } else { ACCENT };
+    let glyph = Rect::from_min_size(rect.min + vec2(12.0, 12.0), Vec2::splat(18.0));
+    icons::paint(ui.painter(), glyph, icon, tint.gamma_multiply(alpha));
+    let mut room = rect.width() - 52.0;
+    if !key.is_empty() {
+        let r = paint_text(
+            ui,
+            pos2(rect.max.x - 10.0, rect.min.y + 13.0),
+            Align2::RIGHT_TOP,
+            key,
+            regular(10.5),
+            FAINT,
+            rect.width() * 0.45,
+        );
+        room -= r.width() + 8.0;
+    }
+    let x = rect.min.x + 40.0;
+    paint_text(
+        ui,
+        pos2(x, rect.min.y + 12.0),
+        Align2::LEFT_TOP,
+        title,
+        semibold(12.5),
+        TEXT.gamma_multiply(alpha),
+        room,
+    );
+    let rows = (((rect.height() - 40.0) / 15.0).floor() as usize).max(1);
+    paint_wrapped(
+        ui,
+        pos2(x, rect.min.y + 31.0),
+        text,
+        regular(11.5),
+        MUTED.gamma_multiply(alpha),
+        rect.width() - 52.0,
+        rows,
+    );
+    response
+}
+
+/// Une touche du clavier, dessinée comme une touche.
+pub fn key_cap(ui: &mut Ui, text: &str) -> Response {
+    let g = galley(ui, text, medium(11.0));
+    let (rect, response) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 18.0), Sense::hover());
+    let painter = ui.painter();
+    let radius = CornerRadius::same(RADIUS);
+    painter.rect(rect, radius, RAISED, Stroke::new(1.0, BORDER_STRONG), egui::StrokeKind::Inside);
+    painter.galley(pos2(rect.min.x + 6.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    response
 }
 
 /// Un point d'état.
@@ -422,7 +538,7 @@ pub fn list_row(ui: &mut Ui, selected: bool, height: f32, label: &str) -> (Rect,
     let painter = ui.painter();
     let radius = CornerRadius::same(RADIUS);
     if selected {
-        painter.rect_filled(rect, radius, PANEL.lerp_to_gamma(ACCENT, 0.12));
+        painter.rect_filled(rect, radius, SELECTION);
         let bar = Rect::from_min_size(rect.min, vec2(2.0, rect.height()));
         painter.rect_filled(bar, CornerRadius { nw: RADIUS, sw: RADIUS, ne: 0, se: 0 }, ACCENT);
     } else if t > 0.0 {

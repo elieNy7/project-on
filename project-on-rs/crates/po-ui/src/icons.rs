@@ -47,9 +47,27 @@ pub enum Icon {
     Note,
     /// Le carnet.
     Notebook,
+    /// Un message, une annonce.
+    Megaphone,
+    /// Un compte à rebours.
+    Timer,
+    /// L'écran noir.
+    MoonStar,
+    /// Le menu « Plus ».
+    Ellipsis,
+    /// Un clavier (l'aide des raccourcis).
+    Keyboard,
+    /// Les réseaux sociaux.
+    Share,
+    /// L'église.
+    Church,
+    /// L'orateur.
+    User,
+    /// Un dossier.
+    Folder,
 }
 
-pub const ALL: [Icon; 36] = [
+pub const ALL: [Icon; 45] = [
     Icon::Monitor,
     Icon::Settings,
     Icon::Eye,
@@ -86,6 +104,15 @@ pub const ALL: [Icon; 36] = [
     Icon::History,
     Icon::Note,
     Icon::Notebook,
+    Icon::Megaphone,
+    Icon::Timer,
+    Icon::MoonStar,
+    Icon::Ellipsis,
+    Icon::Keyboard,
+    Icon::Share,
+    Icon::Church,
+    Icon::User,
+    Icon::Folder,
 ];
 
 /// Le contenu SVG (grille 24 × 24, trait de 2) de chaque icône.
@@ -165,6 +192,25 @@ fn body(icon: Icon) -> &'static str {
         }
         Icon::Note => {
             r#"<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/>"#
+        }
+        Icon::Megaphone => r#"<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>"#,
+        Icon::Timer => r#"<path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/>"#,
+        Icon::MoonStar => r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9"/><path d="M20 3v4"/><path d="M22 5h-4"/>"#,
+        Icon::Ellipsis => {
+            r#"<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>"#
+        }
+        Icon::Keyboard => {
+            r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01"/><path d="M10 8h.01"/><path d="M14 8h.01"/><path d="M18 8h.01"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/><path d="M7 16h10"/>"#
+        }
+        Icon::Share => {
+            r#"<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/>"#
+        }
+        Icon::Church => {
+            r#"<path d="M10 9h4"/><path d="M12 7v5"/><path d="M14 22v-4a2 2 0 0 0-4 0v4"/><path d="M18 22V5.6a1 1 0 0 0-.55-.9l-5-2.5a1 1 0 0 0-.9 0l-5 2.5a1 1 0 0 0-.55.9V22"/><path d="m18 7 3.4 1.7a1 1 0 0 1 .6.9V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9.6a1 1 0 0 1 .6-.9L6 7"/>"#
+        }
+        Icon::User => r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#,
+        Icon::Folder => {
+            r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
         }
         Icon::Notebook => {
             r#"<path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>"#
