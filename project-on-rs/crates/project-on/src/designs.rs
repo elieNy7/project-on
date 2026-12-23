@@ -289,11 +289,13 @@ impl DesignsView {
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             // La largeur de la page, avant que des lignes trop longues ne l'élargissent.
             let page_w = ui.available_width();
-            ui.add_space(6.0);
-            ui.label(RichText::new("Designs").font(bold(19.0)).color(TEXT));
-            ui.add_space(4.0);
             live_card(ui, subtitles, ndi, hdmi_count, self.tuned, &mut actions);
-            ui.add_space(10.0);
+            ui.add_space(14.0);
+            widgets::heading(
+                ui,
+                "Bibliothèque",
+                "Un clic essaie un design de slide dans l'Aperçu ; le direct ne change pas.",
+            );
             self.filters(ui);
             let designs = self.shown();
             self.request_previews(ui.ctx(), &designs, sample);
@@ -339,9 +341,11 @@ impl DesignsView {
             return;
         }
         // Une liste (refonte du 15 décembre 2026) : une ligne par design, son aperçu à gauche.
-        let card_w = page_w;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for row in designs.chunks(1) {
+        // Sur une page large, la liste tient sur deux colonnes : deux fois moins à faire défiler.
+        let columns = if page_w > 720.0 { 2 } else { 1 };
+        let card_w = ((page_w - 6.0 * (columns - 1) as f32) / columns as f32).floor();
+        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+        for row in designs.chunks(columns) {
             ui.horizontal(|ui| {
                 for d in row {
                     let selected = self.selected.as_deref() == Some(d.id.as_str());
@@ -586,9 +590,12 @@ fn live_card(
 ) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("SOUS-TITRES EN DIRECT · WEB, NDI, HDMI").font(semibold(10.5)).color(FAINT));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        widgets::heading(
+            ui,
+            "Sous-titres en direct",
+            "Ce que montrent l'écran Web, la source NDI et les sorties HDMI.",
+        );
+        ui.horizontal_wrapped(|ui| {
             let label = if subtitles.shown { "Masquer les sous-titres  S" } else { "Afficher les sous-titres  S" };
             let tone = if subtitles.shown { Tone::Primary(LIVE) } else { Tone::Secondary };
             if widgets::button(ui, None, label, tone).clicked() {
@@ -615,7 +622,7 @@ fn live_card(
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let mut on = ndi_on;
             if ui.checkbox(&mut on, "Source NDI « Project-On Diffusion »").changed() {
                 actions.push(DesignAction::Ndi(on));
@@ -697,7 +704,7 @@ fn size_edit(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeIn
 /// L'éditeur d'un design de « Mes designs ». Rend `true` si quelque chose a changé.
 fn editor(ui: &mut Ui, design: &mut Design, families: &[String]) -> bool {
     let mut changed = false;
-    ui.label(RichText::new("PERSONNALISER").font(semibold(10.5)).color(FAINT));
+    widgets::heading(ui, "Personnaliser", "Chaque changement est gardé aussitôt dans « Mes designs ».");
     ui.horizontal(|ui| {
         ui.label(RichText::new("Nom").font(regular(12.0)).color(MUTED));
         changed |= ui.add(egui::TextEdit::singleline(&mut design.name).desired_width(220.0)).lost_focus();

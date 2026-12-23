@@ -10,7 +10,12 @@ pub mod hymns;
 pub mod playlist;
 pub mod sermons;
 
-use egui::{Align2, CornerRadius, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+use egui::{Align2, CornerRadius, Rect, Response, Stroke, Ui, pos2, vec2};
 use po_program::{Cue, Entry};
 
 use crate::icons::Icon;
@@ -51,6 +56,21 @@ impl Page {
             Page::Settings => "Réglages",
             Page::Media => "Médias",
             Page::Search => "Recherche",
+        }
+    }
+
+    /// Une page qui prépare des textes (Bible, cantiques, sermons, livres, recherche).
+    pub fn is_library(self) -> bool {
+        !matches!(self, Page::Playlist | Page::Designs | Page::Settings | Page::Media)
+    }
+
+    /// Ce que contient la page, à côté de son titre ; vide quand elle se comprend d'elle-même.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Page::Playlist => "Le déroulé du culte",
+            Page::Designs => "La projection de la salle et les sous-titres",
+            Page::Media => "Écrans tout prêts, annonces et diaporama",
+            _ => "",
         }
     }
 
@@ -96,6 +116,8 @@ pub enum Origin {
     Slideshow,
     /// Un écran de l'église (accueil, orateur du jour, réseaux sociaux).
     Church,
+    /// Une annonce : un message écrit sur le moment, ou le compte à rebours.
+    Notice,
 }
 
 /// Un programme préparé par une bibliothèque, et d'où il vient.
@@ -130,11 +152,45 @@ impl Action {
     }
 }
 
+/// Combien de slides donne chaque texte. Compté une fois par texte, pas à chaque image : découper
+/// une longue prédication coûte cher à un petit ordinateur.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SlideCounts(Rc<RefCell<(po_settings::SplitSettings, HashMap<u64, usize>)>>);
+
+impl SlideCounts {
+    /// Au-delà, les comptes sont oubliés et refaits à la demande.
+    const LIMIT: usize = 20_000;
+
+    /// Les comptes pour ce découpage ; ceux d'un autre découpage sont oubliés.
+    pub fn with_split(&self, split: &po_settings::SplitSettings) -> SlideCounts {
+        let mut known = self.0.borrow_mut();
+        if known.0 != *split {
+            *known = (split.clone(), HashMap::new());
+        }
+        self.clone()
+    }
+
+    pub fn of(&self, source: &po_design::SlideSource, entry: &Entry) -> usize {
+        let mut hasher = DefaultHasher::new();
+        std::mem::discriminant(source).hash(&mut hasher);
+        entry.text.hash(&mut hasher);
+        let (split, known) = &mut *self.0.borrow_mut();
+        if known.len() > Self::LIMIT {
+            known.clear();
+        }
+        *known
+            .entry(hasher.finish())
+            .or_insert_with(|| po_program::build_slides(source, std::slice::from_ref(entry), true, split).0.len())
+    }
+}
+
 /// Les entrées montrées dans l'Aperçu et au direct, pour un programme d'origine donnée.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Marks {
     pub preview: Option<(Origin, usize)>,
     pub live: Option<(Origin, usize)>,
+    /// Combien de slides donnera chaque entrée, au découpage en vigueur.
+    pub slides: SlideCounts,
 }
 
 impl Marks {
@@ -152,11 +208,36 @@ impl Marks {
         };
         (hit(&self.preview), hit(&self.live))
     }
+
+    /// La marque de cette entrée dans sa liste.
+    pub fn mark(&self, origin: &Origin, index: usize) -> widgets::Mark {
+        let (preview, live) = self.of(origin, index);
+        mark(preview, live)
+    }
+
+    /// Combien de slides donnera cette entrée une fois projetée (« 3 slides ») ; vide pour un seul.
+    pub fn note(&self, source: &po_design::SlideSource, entry: &Entry) -> String {
+        let n = self.slides.of(source, entry);
+        if n > 1 { format!("{n} slides") } else { String::new() }
+    }
+
+    /// Comme [`Marks::note`], pour un texte qui n'est pas encore une entrée.
+    pub fn note_text(&self, source: &po_design::SlideSource, reference: &str, text: &str) -> String {
+        self.note(source, &Entry::new(reference, text))
+    }
 }
 
-/// La hauteur d'une ligne d'élément (sermon, cantique, chapitre) et d'une ligne d'entrée.
+/// La marque d'une entrée : le direct l'emporte sur l'Aperçu.
+pub fn mark(preview: bool, live: bool) -> widgets::Mark {
+    match (live, preview) {
+        (true, _) => widgets::Mark::Live,
+        (_, true) => widgets::Mark::Preview,
+        _ => widgets::Mark::None,
+    }
+}
+
+/// La hauteur d'une ligne d'élément (sermon, cantique, chapitre).
 pub const ITEM_ROW: f32 = 42.0;
-pub const ENTRY_ROW: f32 = 52.0;
 
 /// Une ligne d'élément : titre, sous-titre, pastille à droite.
 pub fn item_row(ui: &mut Ui, selected: bool, title: &str, subtitle: &str, chip: Option<&str>) -> Response {
@@ -200,49 +281,69 @@ pub fn item_row(ui: &mut Ui, selected: bool, title: &str, subtitle: &str, chip: 
     response
 }
 
-/// Une ligne d'entrée (verset, strophe, paragraphe) : repère, deux lignes de texte, liseré de
-/// l'Aperçu (vert) ou du direct (rouge).
-pub fn entry_row(ui: &mut Ui, marker: &str, text: &str, preview: bool, live: bool) -> Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, ENTRY_ROW - 4.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{marker} {text}")));
-    ui.add_space(4.0);
-    let mark = if live {
-        widgets::Mark::Live
-    } else if preview {
-        widgets::Mark::Preview
-    } else {
-        widgets::Mark::None
-    };
-    widgets::paint_tile(ui, rect, &response, mark);
-    let marker_w = if width < 360.0 { 40.0 } else { 50.0 };
-    widgets::paint_text(
-        ui,
-        pos2(rect.min.x + 12.0, rect.min.y + 7.0),
-        Align2::LEFT_TOP,
-        marker,
-        semibold(11.5),
-        ACCENT,
-        marker_w - 8.0,
-    );
-    widgets::paint_wrapped(
-        ui,
-        pos2(rect.min.x + 12.0 + marker_w, rect.min.y + 6.0),
-        &text.replace('\n', " "),
-        regular(12.5),
-        TEXT.gamma_multiply(0.94),
-        rect.width() - marker_w - 24.0,
-        2,
-    );
-    response
-}
-
 /// La largeur de la colonne de gauche d'une page en deux colonnes (liste | contenu) : `share` de
 /// la largeur entre `min` et `max`, mais moins quand la page est étroite (fenêtre en moitié
 /// d'écran), pour que le contenu garde sa place.
 pub fn left_column(width: f32, share: f32, min: f32, max: f32) -> f32 {
     if width < min * 2.4 { (width * 0.40).max(120.0) } else { (width * share).clamp(min, max) }
 }
+
+/// Ce qu'une page en deux colonnes montre dans une fenêtre étroite : la liste, ou ce qui y est
+/// ouvert.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Side {
+    #[default]
+    List,
+    Content,
+}
+
+/// La forme d'une page en deux colonnes (la liste, son contenu).
+#[derive(Debug, Clone, Copy)]
+pub struct Columns {
+    /// La part de la liste, entre `min` et `max`.
+    pub share: f32,
+    pub min: f32,
+    pub max: f32,
+    /// En dessous de cette largeur, une seule colonne à la fois : le texte garde sa place.
+    pub single: f32,
+    /// Le bouton qui ramène à la liste (« Tous les livres »).
+    pub back: &'static str,
+}
+
+/// Les deux colonnes, ou celle de `side` dans une page étroite. Rend `true` quand on demande à
+/// revenir à la liste.
+pub fn columns(ui: &mut Ui, shape: Columns, side: Side, mut each: impl FnMut(&mut Ui, Side)) -> bool {
+    // La même identité dans les deux formes : le défilement survit au changement de taille.
+    let mut each = |ui: &mut Ui, side: Side| {
+        let id = egui::Id::unique(("colonnes", shape.back, side));
+        ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| each(ui, side));
+    };
+    let width = ui.available_width();
+    if width < shape.single {
+        let icon = Some(crate::icons::Icon::ChevronLeft);
+        let back = side == Side::Content
+            && widgets::button_at(ui, widgets::Size::Small, icon, shape.back, widgets::Tone::Secondary, true).clicked();
+        if side == Side::Content {
+            ui.add_space(4.0);
+        }
+        each(ui, side);
+        return back;
+    }
+    let left = left_column(width, shape.share, shape.min, shape.max);
+    ui.horizontal_top(|ui| {
+        let down = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), down, |ui| {
+            ui.set_width(left);
+            each(ui, Side::List);
+        });
+        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(ui.available_size(), down, |ui| each(ui, Side::Content));
+    });
+    false
+}
+
+/// En dessous de cette largeur, une colonne met son titre au-dessus de ses boutons.
+pub const NARROW_TITLE: f32 = 280.0;
 
 /// Le menu contextuel d'une entrée : projeter, préparer, ajouter à la playlist (seule, en plage,
 /// ou toutes les entrées). `all` nomme « tout le chapitre » / « tout le cantique » (aucun si vide).
@@ -332,9 +433,21 @@ mod tests {
         let chapter = Origin::Chapter { translation: 1, book: 43, chapter: 3 };
         let range = Origin::Verses { translation: 1, book: 43, chapter: 3, first: 15 };
         // Le deuxième verset de la plage 16-18 (rang 16 du chapitre) est au direct.
-        let marks = Marks { preview: None, live: Some((range, 1)) };
+        let marks = Marks { live: Some((range, 1)), ..Marks::default() };
         assert_eq!(marks.of(&chapter, 16), (false, true));
         assert_eq!(marks.of(&chapter, 1), (false, false));
         assert_eq!(marks.of(&Origin::Chapter { translation: 1, book: 43, chapter: 4 }, 16), (false, false));
+    }
+
+    #[test]
+    fn the_slide_count_follows_the_split() {
+        let entry = Entry::new("Jean 3:16", "Et la foi vient de ce qu'on entend. ".repeat(20));
+        let mut split = po_settings::SplitSettings::default();
+        let counts = SlideCounts::default().with_split(&split);
+        let before = counts.of(&po_design::SlideSource::Bible, &entry);
+        assert!(before > 1);
+        split.max_chars = 800;
+        let after = counts.with_split(&split).of(&po_design::SlideSource::Bible, &entry);
+        assert!(after < before, "{after} slides au lieu de {before}");
     }
 }

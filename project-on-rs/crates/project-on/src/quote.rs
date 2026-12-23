@@ -113,6 +113,8 @@ impl QuoteWindow {
         }
         let mut open = self.open;
         egui::Window::new("Image de citation")
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ctx))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

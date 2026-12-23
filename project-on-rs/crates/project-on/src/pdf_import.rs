@@ -172,6 +172,8 @@ impl PdfImport {
         let name =
             self.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         egui::Window::new(format!("Importer « {name} »"))
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ctx))
             .open(&mut open)
             .collapsible(false)
             .default_size([860.0, 560.0])

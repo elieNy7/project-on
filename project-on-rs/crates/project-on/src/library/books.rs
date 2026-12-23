@@ -2,14 +2,15 @@
 //! dans la 2.8), et la recherche dans l'ouvrage. L'Exposé des Sept Âges (VGR et SHP) a sa page ;
 //! les biographies et les brochures sont dans « Livres ».
 
-use egui::{Align, Layout, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 use po_db::{Book, BookChapter, BookHit, Database, Paragraph};
 use po_design::SlideSource;
 use po_program::{Cue, Entry, book_entries, book_reference};
 
 use super::{
-    Action, ENTRY_ROW, ITEM_ROW, Marks, Origin, Prepared, choice_action, entry_menu, entry_row, item_row, scroll_offset,
+    Action, Columns, ITEM_ROW, Marks, Origin, Prepared, Side, choice_action, entry_menu, item_row, scroll_offset,
 };
+use crate::rows::{self, Line, Look};
 use crate::search::{Request, SearchThread};
 use crate::theme::*;
 use crate::widgets;
@@ -47,6 +48,8 @@ pub struct BooksView {
     hits: Vec<BookHit>,
     searching: bool,
     pub focus_search: bool,
+    /// Fenêtre étroite : la liste, ou ce qui y est ouvert.
+    side: Side,
     scroll_chapter: Option<usize>,
     scroll_entry: Option<usize>,
 }
@@ -66,6 +69,7 @@ impl BooksView {
             hits: Vec::new(),
             searching: false,
             focus_search: false,
+            side: Side::List,
             scroll_chapter: None,
             scroll_entry: None,
         }
@@ -117,6 +121,7 @@ impl BooksView {
     }
 
     fn load(&mut self, db: &Database, chapter: BookChapter) {
+        self.side = Side::Content;
         self.paragraphs.clear();
         for page in db.list_expose_pages(chapter.id).unwrap_or_default() {
             for p in db.list_expose_page_paragraphs(chapter.id, page).unwrap_or_default() {
@@ -169,19 +174,22 @@ impl BooksView {
     pub fn ui(&mut self, ui: &mut Ui, db: &Database, marks: &Marks, search: Option<&SearchThread>) -> Option<Action> {
         self.ensure_loaded(db);
         let mut action = None;
-        let left = super::left_column(ui.available_width(), 0.34, 220.0, 320.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left);
-                action = self.chapter_column(ui, db, search);
-            });
-            ui.add_space(10.0);
-            ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                if let Some(a) = self.paragraph_column(ui, marks) {
-                    action = Some(a);
-                }
-            });
+        if self.focus_search {
+            self.side = Side::List;
+        }
+        let shape = Columns { share: 0.34, min: 220.0, max: 320.0, single: 380.0, back: "Tous les chapitres" };
+        let back = super::columns(ui, shape, self.side, |ui, side| {
+            let asked = match side {
+                Side::List => self.chapter_column(ui, db, search),
+                Side::Content => self.paragraph_column(ui, marks),
+            };
+            if asked.is_some() {
+                action = asked;
+            }
         });
+        if back {
+            self.side = Side::List;
+        }
         action
     }
 
@@ -221,7 +229,7 @@ impl BooksView {
                 }
             }
             let status =
-                if self.searching { "Recherche…".to_string() } else { format!("{} paragraphes", self.hits.len()) };
+                if self.searching { "Recherche…".to_string() } else { rows::count(self.hits.len(), "paragraphe") };
             ui.label(RichText::new(status).font(regular(11.5)).color(FAINT));
             let mut opened = None;
             ScrollArea::vertical().id_salt(("recherche-ouvrage", self.keys[0])).auto_shrink([false, false]).show_rows(
@@ -275,42 +283,48 @@ impl BooksView {
             super::empty(ui, "Choisissez un chapitre.");
             return None;
         };
-        ui.label(RichText::new(&chapter.title).font(semibold(16.0)).color(TEXT));
         let pages = self.paragraphs.iter().map(|(p, _)| *p).collect::<std::collections::BTreeSet<_>>();
-        ui.label(
-            RichText::new(format!("{} paragraphes · {} pages", self.entries.len(), pages.len()))
-                .font(regular(12.0))
-                .color(MUTED),
-        );
-        ui.add_space(8.0);
+        let detail = format!("{}, {}", rows::count(self.entries.len(), "paragraphe"), rows::count(pages.len(), "page"));
+        rows::title(ui, &chapter.title, &detail);
+        ui.add_space(6.0);
         let origin = Origin::BookChapter(chapter.id);
         let mut clicked = None;
         let mut menu = None;
-        let mut area = ScrollArea::vertical().id_salt(("paragraphes-ouvrage", chapter.id)).auto_shrink([false, false]);
-        if let Some(row) = self.scroll_entry.take() {
-            area = area.vertical_scroll_offset(scroll_offset(ui, row, ENTRY_ROW));
-        }
-        area.show_rows(ui, ENTRY_ROW, self.entries.len(), |ui, range| {
-            for i in range {
-                let (page, p) = &self.paragraphs[i];
-                let marker = p
-                    .raw_ref
-                    .as_deref()
-                    .and_then(|r| r.split_whitespace().last())
-                    .map_or_else(|| format!("p. {page}"), str::to_string);
-                let (preview, live) = marks.of(&origin, i);
-                let r = entry_row(ui, &marker, &self.entries[i].text, preview, live);
+        let goto = self.scroll_entry.take();
+        let marker = |i: usize| {
+            let (page, p) = &self.paragraphs[i];
+            let own = p.raw_ref.as_deref().and_then(|r| r.split_whitespace().last());
+            own.map_or_else(|| format!("p. {page}"), str::to_string)
+        };
+        let send = rows::show(
+            ui,
+            ("paragraphes-ouvrage", chapter.id),
+            Look::ENTRIES,
+            self.entries.len(),
+            goto,
+            |i| Line {
+                marker: marker(i).into(),
+                text: rows::flat(&self.entries[i].text),
+                note: marks.note(&SlideSource::Expose, &self.entries[i]).into(),
+                ..Line::default()
+            },
+            |i| (format!("{} {}", marker(i), self.entries[i].text), marks.mark(&origin, i)),
+            |i, r| {
+                let p = &self.paragraphs[i].1;
                 let entry = || {
                     Entry::new(playlist_reference(&chapter.title, p.raw_ref.as_deref().unwrap_or("")), p.text.clone())
                 };
-                if let Some(c) = entry_menu(&r, i, entry, "", "Ajouter une plage de paragraphes…") {
+                if let Some(c) = entry_menu(r, i, entry, "", "Ajouter une plage de paragraphes…") {
                     menu = Some(c);
                 }
                 if r.clicked() || r.double_clicked() {
-                    clicked = Some((i, r));
+                    clicked = Some((i, r.clone()));
                 }
-            }
-        });
+            },
+        );
+        if let Some(i) = send {
+            return self.prepare(i).map(Action::Take);
+        }
         if let Some(choice) = menu {
             let all = || {
                 self.paragraphs

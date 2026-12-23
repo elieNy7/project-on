@@ -84,4 +84,91 @@ fn every_page_at_every_window_size() {
             image.save(out.join(name)).unwrap();
         }
     }
+    moments(&mut harness, &out);
+}
+
+/// Une playlist de culte : un cantique, une lecture, un paragraphe.
+fn playlist(harness: &mut Harness<'static, Boot>) {
+    let app = harness.state_mut().app();
+    app.apply_playlist(vec![project_on::library::playlist::PlaylistAction::CreateFolder("Dimanche matin".into())]);
+    let entry = |reference: &str, text: &str| po_program::Entry::new(reference, text);
+    app.playlists_add(&[entry("1 - Je veux chanter - Strophe 1", "Je veux chanter un chant d'allégresse")], "hymn");
+    let verses = [
+        entry("Jean 3:16", "Car Dieu a tant aimé le monde, qu'il a donné son Fils unique, afin que quiconque croit"),
+        entry("Jean 3:17", "Car Dieu n'a pas envoyé son Fils dans le monde afin qu'il jugeât le monde"),
+    ];
+    app.playlists_add(&verses, "bible");
+    let paragraph = "Elle prend Dieu au mot et marche comme si la promesse était déjà accomplie.";
+    app.playlists_add(&[entry("1953-09-12 - La Foi - 2", paragraph)], "sermon");
+    app.page = Page::Playlist;
+}
+
+/// Les moments du culte que les pages au repos ne montrent pas : une recherche, l'aide, l'annonce
+/// et son retour, le compte à rebours, un sermon ouvert, les réglages changés.
+fn moments(harness: &mut Harness<'static, Boot>, out: &Path) {
+    use egui::{Key, Modifiers};
+    let shot = |h: &mut Harness<'static, Boot>, name: &str| {
+        for _ in 0..8 {
+            h.step();
+        }
+        h.render().unwrap().save(out.join(format!("moment-{name}.png"))).unwrap();
+    };
+    harness.set_size(egui::vec2(1366.0, 768.0));
+    harness.state_mut().app().search_everywhere("Jean 3:16");
+    until(harness, |a| !a.global_results_now().1 && !a.global_results_now().0.is_empty());
+    harness.state_mut().app().open_global(0);
+    harness.state_mut().app().take();
+    until(harness, |a| a.live_frame().is_some() && !a.rendering());
+    shot(harness, "bible-direct");
+    // Une ligne survolée : son bouton l'envoie droit au direct.
+    harness.hover_at(egui::pos2(640.0, 500.0));
+    shot(harness, "ligne-survolee");
+    harness.hover_at(egui::pos2(4.0, 4.0));
+    // Un verset long, et la fenêtre en quart d'écran.
+    harness.state_mut().app().search_everywhere("Esther 8:9");
+    until(harness, |a| !a.global_results_now().1 && !a.global_results_now().0.is_empty());
+    harness.state_mut().app().open_global(0);
+    until(harness, |a| a.preview_frame().is_some() && !a.rendering());
+    shot(harness, "verset-long");
+    harness.set_size(egui::vec2(640.0, 480.0));
+    shot(harness, "etroit-bible");
+    harness.state_mut().app().search_everywhere("grâce");
+    until(harness, |a| !a.global_results_now().1 && !a.global_results_now().0.is_empty());
+    shot(harness, "etroit-recherche");
+    harness.set_size(egui::vec2(768.0, 820.0));
+    shot(harness, "moitie-recherche");
+    harness.state_mut().app().page = Page::Bible;
+    shot(harness, "moitie-bible");
+    harness.set_size(egui::vec2(640.0, 480.0));
+    harness.state_mut().app().page = Page::Hymns;
+    harness.state_mut().app().select_hymn(0);
+    shot(harness, "etroit-cantique");
+    harness.set_size(egui::vec2(1366.0, 768.0));
+    shot(harness, "cantique");
+    harness.state_mut().app().search_everywhere("grâce");
+    until(harness, |a| !a.global_results_now().1 && !a.global_results_now().0.is_empty());
+    shot(harness, "recherche");
+    playlist(harness);
+    shot(harness, "playlist");
+    harness.set_size(egui::vec2(640.0, 480.0));
+    shot(harness, "etroit-playlist");
+    harness.set_size(egui::vec2(1366.0, 768.0));
+    harness.ctx.memory_mut(|m| m.stop_text_input());
+    harness.key_press(Key::F1);
+    shot(harness, "aide");
+    harness.key_press(Key::F1);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    shot(harness, "annonces");
+    harness.state_mut().app().notice.open = false;
+    let cue = project_on::notice::message_cue("Annonce", "Le repas fraternel suit le culte, en salle 2.").unwrap();
+    harness.state_mut().app().project_message(cue);
+    until(harness, |a| a.live_frame().is_some() && !a.rendering());
+    harness.state_mut().app().page = Page::Media;
+    shot(harness, "message-au-direct");
+    let end = project_on::service::now_seconds() + 754.0;
+    let countdown = project_on::notice::Countdown::new(end, "Le culte commence dans");
+    harness.state_mut().app().start_countdown(countdown);
+    until(harness, |a| a.live_frame().is_some() && !a.rendering());
+    shot(harness, "compte-a-rebours");
 }

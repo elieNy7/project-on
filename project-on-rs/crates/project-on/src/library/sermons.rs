@@ -8,8 +8,9 @@ use po_program::{Cue, Entry, find_entry, program_title, sermon_entries};
 use po_text::fold;
 
 use super::{
-    Action, ENTRY_ROW, ITEM_ROW, Marks, Origin, Prepared, choice_action, entry_menu, entry_row, item_row, scroll_offset,
+    Action, Columns, ITEM_ROW, Marks, Origin, Prepared, Side, choice_action, entry_menu, item_row, scroll_offset,
 };
+use crate::rows::{self, Line, Look};
 use crate::search::{Request, SearchThread};
 use crate::theme::*;
 use crate::widgets;
@@ -69,6 +70,8 @@ pub struct SermonsView {
     hits: Vec<ParagraphHit>,
     searching: bool,
     pub focus_search: bool,
+    /// Fenêtre étroite : la liste, ou ce qui y est ouvert.
+    side: Side,
     scroll_list: Option<usize>,
     scroll_entry: Option<usize>,
 }
@@ -119,6 +122,7 @@ impl SermonsView {
         self.filter.clear();
         self.scroll_entry = Some(0);
         self.selected = Some(sermon);
+        self.side = Side::Content;
     }
 
     /// Le programme du sermon choisi, à partir de l'entrée `index`.
@@ -157,24 +161,26 @@ impl SermonsView {
     pub fn ui(&mut self, ui: &mut Ui, db: &Database, marks: &Marks, search: Option<&SearchThread>) -> Option<Action> {
         self.refresh(db);
         let mut action = None;
-        let width = ui.available_width();
-        let left = super::left_column(width, 0.38, 230.0, 360.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left);
-                if self.search_mode {
-                    action = self.search_column(ui, db, search);
-                } else {
+        if self.focus_search {
+            self.side = Side::List;
+        }
+        let shape = Columns { share: 0.38, min: 230.0, max: 360.0, single: 380.0, back: "Tous les sermons" };
+        let back = super::columns(ui, shape, self.side, |ui, side| {
+            let asked = match side {
+                Side::List if self.search_mode => self.search_column(ui, db, search),
+                Side::List => {
                     self.list_column(ui, db);
+                    None
                 }
-            });
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                if let Some(a) = self.paragraph_column(ui, marks) {
-                    action = Some(a);
-                }
-            });
+                Side::Content => self.paragraph_column(ui, marks),
+            };
+            if asked.is_some() {
+                action = asked;
+            }
         });
+        if back {
+            self.side = Side::List;
+        }
         action
     }
 
@@ -229,7 +235,7 @@ impl SermonsView {
             self.refresh(db);
         }
         ui.add_space(4.0);
-        ui.label(RichText::new(format!("{} sermons", self.sermons.len())).font(regular(11.5)).color(FAINT));
+        ui.label(RichText::new(rows::count(self.sermons.len(), "sermon")).font(regular(11.5)).color(FAINT));
         ui.add_space(4.0);
         let mut chosen = None;
         let selected_id = self.selected.as_ref().map(|s| s.id);
@@ -287,7 +293,7 @@ impl SermonsView {
         } else if self.asked.chars().count() < crate::search::MIN_TEXT_QUERY {
             "Au moins trois lettres".to_string()
         } else {
-            format!("{} paragraphes", self.hits.len())
+            rows::count(self.hits.len(), "paragraphe")
         };
         ui.label(RichText::new(status).font(regular(11.5)).color(FAINT));
         ui.add_space(4.0);
@@ -317,49 +323,70 @@ impl SermonsView {
             super::empty(ui, "Choisissez un sermon dans la liste.");
             return None;
         };
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(&sermon.title).font(semibold(15.0)).color(TEXT));
-                let date = sermon.date.as_deref().unwrap_or("");
-                let info = [date, sermon.location.as_str(), sermon.tradition.as_str()]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                ui.label(RichText::new(info).font(regular(12.0)).color(MUTED));
+        let info = [sermon.date.as_deref().unwrap_or(""), sermon.location.as_str(), sermon.tradition.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        const FILTER: &str = "Filtrer (§12 ou mot)…";
+        // Dans une colonne étroite, le filtre passe sous le titre.
+        if ui.available_width() < super::NARROW_TITLE {
+            rows::title(ui, &sermon.title, &info);
+            ui.add_space(4.0);
+            let w = ui.available_width();
+            widgets::search_field(ui, &mut self.filter, FILTER, w);
+        } else {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let w = (ui.available_width() * 0.45).clamp(90.0, 200.0);
+                    widgets::search_field(ui, &mut self.filter, FILTER, w);
+                    ui.add_space(4.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| rows::title(ui, &sermon.title, &info));
+                });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let w = (ui.available_width() * 0.45).clamp(90.0, 200.0);
-                widgets::search_field(ui, &mut self.filter, "Filtrer (§12 ou mot)…", w);
-            });
-        });
-        ui.add_space(8.0);
+        }
+        ui.add_space(6.0);
         let origin = Origin::Sermon(sermon.id);
         let visible: Vec<usize> =
             (0..self.entries.len()).filter(|&i| matches_filter(&self.entries[i], &self.filter)).collect();
         let mut clicked = None;
         let mut menu = None;
-        let mut area = ScrollArea::vertical().id_salt(("paragraphes", sermon.id)).auto_shrink([false, false]);
-        if let Some(entry) = self.scroll_entry.take()
-            && let Some(row) = visible.iter().position(|&i| i == entry)
-        {
-            area = area.vertical_scroll_offset(scroll_offset(ui, row, ENTRY_ROW));
-        }
-        area.show_rows(ui, ENTRY_ROW, visible.len(), |ui, range| {
-            for row in range {
+        let goto = self.scroll_entry.take().and_then(|entry| visible.iter().position(|&i| i == entry));
+        let marker = |row: usize| marker_of(&self.entries[visible[row]].reference);
+        let send = rows::show(
+            ui,
+            ("paragraphes", sermon.id),
+            Look::ENTRIES,
+            visible.len(),
+            goto,
+            |row| Line {
+                marker: rows::short_marker(marker(row)).into(),
+                text: rows::flat(&self.entries[visible[row]].text),
+                note: marks.note(&SlideSource::Sermon, &self.entries[visible[row]]).into(),
+                ..Line::default()
+            },
+            |row| {
                 let i = visible[row];
-                let entry = &self.entries[i];
-                let (preview, live) = marks.of(&origin, i);
-                let r = entry_row(ui, marker_of(&entry.reference), &entry.text, preview, live);
+                (format!("{} {}", marker(row), self.entries[i].text), marks.mark(&origin, i))
+            },
+            |row, r| {
+                let i = visible[row];
                 // « Ajouter à la playlist » prend le paragraphe entier (ses alinéas, un par ligne).
-                if let Some(c) = entry_menu(&r, i, || entry.clone(), "", "Ajouter une plage de paragraphes…") {
+                let entry = || self.entries[i].clone();
+                if let Some(c) = entry_menu(r, i, entry, "", "Ajouter une plage de paragraphes…") {
                     menu = Some(c);
                 }
                 if r.clicked() || r.double_clicked() {
-                    clicked = Some((i, r));
+                    clicked = Some((i, r.clone()));
                 }
-            }
-        });
+            },
+        );
+        if visible.is_empty() && !self.entries.is_empty() {
+            ui.label(RichText::new("Aucun paragraphe pour ce filtre.").font(regular(12.0)).color(MUTED));
+        }
+        if let Some(i) = send.map(|row| visible[row]) {
+            return self.prepare(i).map(Action::Take);
+        }
         if let Some(choice) = menu {
             return choice_action(choice, |i| self.prepare(i), || self.entries.clone(), "sermon");
         }

@@ -7,12 +7,13 @@
 
 use std::path::Path;
 
-use egui::{RichText, Ui};
+use egui::{RichText, Ui, vec2};
 use po_design::SlideSource;
 use po_program::{Cue, Entry};
 
+use crate::icons::Icon;
 use crate::theme::*;
-use crate::widgets::{self, Tone};
+use crate::widgets::{self, Card, Tone};
 
 /// Une image du diaporama.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +147,10 @@ pub enum MediaAction {
     Start(Vec<Media>, String),
     Stop,
     Church(ChurchScreen),
+    /// Ouvrir la fenêtre « Annonces » (message ou compte à rebours).
+    Announce(crate::notice::Tab),
+    /// L'image de citation du texte au direct.
+    Quote,
 }
 
 /// Un écran de l'église.
@@ -194,38 +199,94 @@ impl MediaView {
     pub fn ui(&mut self, ui: &mut Ui, running: Option<(usize, usize)>) -> Vec<MediaAction> {
         let mut actions = Vec::new();
         self.rescan();
-        ui.add_space(6.0);
-        ui.label(RichText::new("Médias").font(bold(19.0)).color(TEXT));
-        ui.add_space(4.0);
-        widgets::card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("ÉCRANS DE L'ÉGLISE").font(semibold(10.5)).color(FAINT));
-            ui.add_space(4.0);
-            // Les boutons passent à la ligne dans une page étroite.
-            ui.horizontal_wrapped(|ui| {
-                for (screen, label) in [
-                    (ChurchScreen::Welcome, "Accueil  Ctrl+Maj+W"),
-                    (ChurchScreen::Speaker, "Orateur du jour  Ctrl+Maj+P"),
-                    (ChurchScreen::Socials, "Réseaux sociaux  Ctrl+Maj+R"),
-                ] {
-                    if widgets::button(ui, None, label, Tone::Secondary).clicked() {
-                        actions.push(MediaAction::Church(screen));
-                    }
+        ui.set_max_width(ui.available_width().min(980.0));
+        widgets::heading(
+            ui,
+            "Projeter tout de suite",
+            "Le texte au direct est gardé : un bouton, sous le Direct, y ramène au même endroit.",
+        );
+        use crate::notice::Tab;
+        let cards = [
+            (
+                Card {
+                    icon: Icon::Megaphone,
+                    title: "Message",
+                    text: "Une annonce écrite sur le moment.",
+                    key: "Ctrl+M",
+                },
+                MediaAction::Announce(Tab::Message),
+            ),
+            (
+                Card {
+                    icon: Icon::Timer,
+                    title: "Compte à rebours",
+                    text: "Le temps qui reste avant le culte.",
+                    key: "Ctrl+Maj+T",
+                },
+                MediaAction::Announce(Tab::Countdown),
+            ),
+            (
+                Card {
+                    icon: Icon::Church,
+                    title: "Accueil",
+                    text: "Le nom, le logo et les horaires de l'église.",
+                    key: "Ctrl+Maj+W",
+                },
+                MediaAction::Church(ChurchScreen::Welcome),
+            ),
+            (
+                Card {
+                    icon: Icon::User,
+                    title: "Orateur du jour",
+                    text: "Le nom et la photo de celui qui prêche.",
+                    key: "Ctrl+Maj+P",
+                },
+                MediaAction::Church(ChurchScreen::Speaker),
+            ),
+            (
+                Card {
+                    icon: Icon::Share,
+                    title: "Réseaux sociaux",
+                    text: "Les pages de l'église et leurs codes QR.",
+                    key: "Ctrl+Maj+R",
+                },
+                MediaAction::Church(ChurchScreen::Socials),
+            ),
+            (
+                Card {
+                    icon: Icon::Image,
+                    title: "Image de citation",
+                    text: "Le texte au direct en image, pour les réseaux.",
+                    key: "Ctrl+Maj+I",
+                },
+                MediaAction::Quote,
+            ),
+        ];
+        // Autant de colonnes que la page en tient.
+        let gap = 8.0;
+        let width = ui.available_width();
+        let columns = ((width + gap) / (210.0 + gap)).floor().clamp(1.0, 3.0);
+        let size = vec2(((width + gap) / columns - gap).floor(), 70.0);
+        egui::Grid::new("cartes-medias").num_columns(columns as usize).spacing([gap, gap]).show(ui, |ui| {
+            for (i, (card, action)) in cards.into_iter().enumerate() {
+                if widgets::action_card(ui, size, card, false, true).clicked() {
+                    actions.push(action);
                 }
-            });
-            ui.label(
-                RichText::new(
-                    "Le nom, le logo, les horaires et les réseaux se règlent dans Réglages → Profil de l'église.",
-                )
+                if (i + 1) % columns as usize == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Le nom, le logo, les horaires, l'orateur et les réseaux se règlent dans Réglages → Église.")
                 .font(regular(11.5))
                 .color(FAINT),
-            );
-        });
-        ui.add_space(8.0);
+        );
+        ui.add_space(14.0);
+        widgets::heading(ui, "Diaporama d'un dossier", "Ses images et ses vidéos défilent au direct, en boucle.");
         widgets::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("DIAPORAMA D'UN DOSSIER").font(semibold(10.5)).color(FAINT));
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.folder)

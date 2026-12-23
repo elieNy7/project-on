@@ -24,10 +24,12 @@ graphique). Le code est dans [`project-on-rs/`](project-on-rs/README.md). La 2.8
 - **Bible** — 7 Bibles libres fournies, d'autres à télécharger, import XML et JSON (lingala, swahili…), recherche « Jean 3:16 » ou par mots.
 - **Cantiques** — bibliothèque par strophes, refrain répété tout seul, éditeur, import d'un recueil PDF.
 - **Prédications, Exposé et livres** — alinéas fidèles au PDF, identification de Branham au choix.
-- **Aperçu puis Direct** — un clic prépare, **F2** envoie ; tout le chapitre, le cantique ou la prédication devient le programme, découpé en parties équilibrées.
+- **Aperçu puis Direct** — un clic prépare, **F2** envoie ; le bouton rouge de la ligne survolée envoie sans passer par l'Aperçu ; tout le chapitre, le cantique ou la prédication devient le programme, découpé en parties équilibrées. Un numéro puis Entrée va à ce verset, ce paragraphe ou cette strophe ; « Récents » rouvre les textes déjà passés.
+- **Recherche partout** (Ctrl+K) — la Bible, les prédications, les cantiques, l'Exposé et les livres en une seule fois.
+- **Annonces** — un message (Ctrl+M) ou un compte à rebours (Ctrl+Maj+T) dans la salle, puis retour au texte interrompu, au même endroit.
 - **Playlist et déroulé du culte** — glisser-déposer, sections avec heures prévues, avance ou retard en direct ; PowerPoint, images et vidéos.
-- **Designs** — une bibliothèque de designs, lower thirds et sous-titres ; le design choisi sert au Web, à NDI et au HDMI.
-- **Sorties** — projection plein écran, écrans Web (salle, diffusion transparente, sous-titres, retour de scène), NDI transparent, HDMI sur fond de clé pour ATEM ou Roland, pilotage d'OBS.
+- **Designs** — une bibliothèque de slides et de sous-titres ; le design de sous-titres choisi sert au Web, à NDI et au HDMI.
+- **Sorties** — projection plein écran, sous-titres sur écran Web, NDI transparent, HDMI sur fond de clé pour ATEM ou Roland, pilotage d'OBS.
 - **L'église** — écran d'accueil, orateur du jour, réseaux sociaux avec QR code, images de citation (Ctrl+Maj+I), galerie de photos.
 - **Fiabilité** — reprise après une coupure de courant, contrôle avant culte, sauvegardes et restauration, mise à jour intégrée.
 

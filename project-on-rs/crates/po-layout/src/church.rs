@@ -524,7 +524,7 @@ pub fn layout_socials(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
     }
     if items.is_empty() {
         c.line(
-            "Ajoutez vos réseaux dans Réglages → Profil de l'église",
+            "Ajoutez vos réseaux dans Réglages → Église",
             width / 2.0,
             height / 2.0,
             (34.0 * unit).round(),

@@ -31,10 +31,12 @@ pub enum Action {
     Pastor,
     Socials,
     Quote,
+    Message,
+    Countdown,
 }
 
 /// (action, identifiant de la 2.8, libellé, touche par défaut).
-pub const ACTIONS: [(Action, &str, &str, &str); 19] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 21] = [
     (Action::Take, "take", "Envoyer l'aperçu au direct", "F2"),
     (Action::NextSlide, "next_slide", "Slide suivant (télécommande)", "PgDown"),
     (Action::PrevSlide, "prev_slide", "Slide précédent (télécommande)", "PgUp"),
@@ -54,6 +56,8 @@ pub const ACTIONS: [(Action, &str, &str, &str); 19] = [
     (Action::Pastor, "pastor", "Projeter l'écran de l'orateur du jour", "Ctrl+Shift+P"),
     (Action::Socials, "socials", "Projeter l'écran « Réseaux sociaux »", "Ctrl+Shift+R"),
     (Action::Quote, "quote", "Image de citation du direct", "Ctrl+Shift+I"),
+    (Action::Message, "message", "Écrire une annonce et la projeter", "Ctrl+M"),
+    (Action::Countdown, "countdown", "Compte à rebours avant le culte", "Ctrl+Shift+T"),
 ];
 
 /// La touche nommée comme dans la 2.8 (`QKeySequence` : « F2 », « PgDown », « B », « Space »…).

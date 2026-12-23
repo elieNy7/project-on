@@ -51,13 +51,13 @@ fn a_bundled_bible_is_installed_then_removed() {
     h.run_ok();
     h.get_by_label("Gérer les Bibles…").click();
     h.run_ok();
-    h.get_by_label("INSTALLÉES");
-    h.get_by_label("FOURNIES AVEC PROJECT-ON");
+    h.get_by_label("Installées");
+    h.get_by_label("Fournies avec Project-On");
     let count = |a: &App| a.database().unwrap().installed_bibles().unwrap().len();
     let before = count(h.state_mut().app());
 
     // La King James (fournie) : installée dans un fil à part.
-    h.get_by_label("CATALOGUE EN LIGNE (DOMAINE PUBLIC)");
+    h.get_by_label("Catalogue en ligne (domaine public)");
     let kjv = h.get_all_by_label("Installer").count();
     assert!(kjv > 0);
     h.get_all_by_label("Installer").next().unwrap().click();

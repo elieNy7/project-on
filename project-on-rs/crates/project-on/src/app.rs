@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use egui::{
-    Align, Align2, Color32, CornerRadius, Key, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, Key, Margin, RichText, Sense, Ui, vec2};
 use po_db::{Database, Mode};
 use po_design::library::{Design, DesignBody};
 use po_design::{AnimationKind, RoomDesign};
@@ -18,20 +16,27 @@ use po_layout::transition::blur_radius;
 use po_program::Program;
 use po_settings::{Settings, SplitSettings};
 
+mod shell;
+
+pub(crate) use shell::Shell;
+use shell::{Toast, bar_frame};
+
 use crate::data::{CopyReport, Locations};
 use crate::designs::{DesignAction, DesignsView};
-use crate::global_search::{Found, GlobalSearch};
+use crate::global_search::{Found, GlobalSearch, Goto};
 use crate::icons::{self, Icon};
 use crate::library::books::{BOOK_KEYS, BooksView, EXPOSE_KEYS};
 use crate::library::playlist::{PlaylistAction, PlaylistMarks, PlaylistView};
 use crate::library::{Action, Marks, Origin, Page, Prepared, bible::BibleView, hymns::HymnsView, sermons::SermonsView};
+use crate::notice::{Countdown, NoticeAction, NoticeWindow};
 use crate::outputs::{Outputs, Wanted};
 use crate::overlay::Subtitles;
 use crate::playlist::Playlists;
 use crate::projector::Projector;
+use crate::recent::{Recent, Recents};
 use crate::search::{self, Response, SearchThread};
 use crate::service::{self, Tracker};
-use crate::shortcuts::{self, Action as Key2, Shortcuts};
+use crate::shortcuts::{Action as Key2, Shortcuts};
 use crate::stage::{Frame, Stage};
 use crate::theme::*;
 use crate::widgets::{self, Size, Tone};
@@ -171,8 +176,24 @@ pub struct App {
     video_volume: f32,
     /// La vidéo qui n'a pas pu être lue (pour ne pas réessayer à chaque image).
     video_failed: Option<String>,
+    /// « Annonces » : le message écrit sur le moment et le compte à rebours.
+    pub notice: NoticeWindow,
+    pub countdown: Option<Countdown>,
+    /// Le direct (et s'il était masqué) qu'une annonce ou un écran de l'église a interrompu.
+    interrupted: Option<(Option<Shown>, bool)>,
+    /// Les textes passés récemment au direct.
+    pub recents: Recents,
+    /// Combien de slides donne chaque texte des bibliothèques.
+    slide_counts: crate::library::SlideCounts,
+    /// Ce qui est au direct, et depuis quand (secondes de l'interface).
+    on_air: Option<(Origin, f64)>,
+    /// Le numéro en train d'être tapé (« 16 » puis Entrée), et l'heure de sa dernière touche.
+    typed: Option<(String, f64)>,
     help: bool,
     status: String,
+    /// Le dernier message montré au-dessus de la bibliothèque, et celui qui s'y trouve.
+    told: String,
+    toast: Option<Toast>,
     warm_up: Option<JoinHandle<(u64, Duration)>>,
     /// Durée du dernier rendu d'un slide (ms).
     pub last_render_ms: f64,
@@ -294,8 +315,17 @@ impl App {
             video_volume: 1.0,
             video_failed: None,
             media_view: crate::media::MediaView::new(settings.projection.media_default_duration.clamp(0, 600) as u32),
+            notice: NoticeWindow::default(),
+            countdown: None,
+            interrupted: None,
+            recents: Recents::default(),
+            slide_counts: Default::default(),
+            on_air: None,
+            typed: None,
             help: false,
             status: "Prêt".into(),
+            told: "Prêt".into(),
+            toast: None,
             warm_up: None,
             last_render_ms: 0.0,
             follow_live: false,
@@ -391,6 +421,8 @@ impl App {
         // Le profil de l'église a pu changer : l'écran d'accueil sera redessiné.
         self.welcome = None;
         self.designs.tuned = self.tunings.subtitles.enabled;
+        // L'échelle de l'interface ; Ctrl + et Ctrl − restent possibles.
+        self.ctx.set_zoom_factor(crate::settings_page::interface_scale(&loaded));
         // Les sous-titres sont recalculés avec leurs nouveaux réglages (capitales comprises).
         self.subtitles.cut_for = None;
         self.settings = loaded;
@@ -573,16 +605,19 @@ impl App {
         let Some(info) = self.update_notice.clone() else { return };
         let mut open = true;
         let mut see = false;
-        egui::Window::new("Mise à jour disponible").open(&mut open).collapsible(false).resizable(false).show(
-            ctx,
-            |ui| {
+        egui::Window::new("Mise à jour disponible")
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ctx))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
                 ui.label(format!(
                     "Project-On {} est disponible. L'installation garde vos cantiques, playlists et réglages.",
                     info.version
                 ));
                 see = ui.button("Voir").clicked();
-            },
-        );
+            });
         if see {
             self.page = Page::Settings;
             self.update_notice = None;
@@ -672,6 +707,8 @@ impl App {
                 self.db_path = Some(path);
                 self.startup = Startup::Ready;
                 if let Some(dir) = self.data_dir() {
+                    self.recents = Recents::load(&dir);
+                    self.notice.recent = crate::notice::load(&crate::notice::file(&dir));
                     self.recovery = crate::recovery::load(&crate::recovery::file(&dir));
                     self.settings_view.backups = crate::maintenance::list(&dir.join("sauvegardes"));
                     self.settings_view.pending_restore = crate::restore::pending(&dir);
@@ -710,10 +747,14 @@ impl App {
         self.next_job += 1;
         let id = self.next_job;
         self.pending.insert(target, id);
-        let blur = (target == Target::Live && self.design.animation.kind == AnimationKind::Blur)
+        // Le compte à rebours change chaque seconde : sans transition, ni ligne d'historique.
+        let counting = target == Target::Live && self.countdown.is_some();
+        let blur = (target == Target::Live && !counting && self.design.animation.kind == AnimationKind::Blur)
             .then(|| blur_radius(&self.design.animation));
         if target == Target::Live {
-            if let Some(dir) = self.data_dir() {
+            if let Some(dir) = self.data_dir()
+                && !counting
+            {
                 let event = crate::history::Event {
                     at: service::now_seconds(),
                     reference: slide.reference.clone(),
@@ -729,8 +770,18 @@ impl App {
                     self.live_stage.hidden(),
                 );
             }
-            self.taken = Some(slide.clone());
+            // Une annonce est pour la salle : les sous-titres du Web, du NDI et du HDMI se vident.
+            let room_only = shown.origin == Origin::Notice;
+            if !room_only {
+                self.taken = Some(slide.clone());
+            } else if self.countdown.as_ref().is_none_or(|c| c.shown.is_none()) {
+                self.taken = Some(Slide::new("", "", po_design::SlideSource::Custom));
+            }
             self.follow_live = true;
+            if self.on_air.as_ref().is_none_or(|(origin, _)| *origin != shown.origin) {
+                self.on_air = Some((shown.origin.clone(), self.ctx.input(|i| i.time)));
+                self.recents.push(&shown.program.title, &shown.origin);
+            }
             // Un slide de playlist passe au direct : la section qui commence par lui démarre.
             if let Some(item) = shown.item()
                 && self.tracker.enter_item(item, service::now_seconds())
@@ -740,10 +791,14 @@ impl App {
             }
         }
         // Un design essayé dans la bibliothèque ne touche que l'Aperçu.
-        let design = match (target, &self.preview_design) {
+        let mut design = match (target, &self.preview_design) {
             (Target::Preview, Some(tried)) => tried.clone(),
             _ => self.design.clone(),
         };
+        if counting {
+            // Des chiffres qui se lisent du fond de la salle.
+            design.text.size = design.text.size.max(300.0);
+        }
         self.worker.submit(Job { target, id, slide, design, width, height, blur });
     }
 
@@ -764,8 +819,14 @@ impl App {
 
     /// Envoie l'Aperçu au direct (F2).
     pub fn take(&mut self) {
-        self.abandon_slideshow();
         if let Some(preview) = self.preview.clone() {
+            if preview.origin == Origin::Notice {
+                self.interrupt();
+            } else {
+                self.abandon_slideshow();
+                self.interrupted = None;
+                self.countdown = None;
+            }
             self.live = Some(preview);
             self.render(Target::Live);
             self.status = "Au direct".into();
@@ -802,6 +863,115 @@ impl App {
         }
     }
 
+    /// Aller au verset, au paragraphe, à la strophe ou au slide `number` du programme au direct.
+    pub fn jump_to_number(&mut self, number: usize) {
+        let Some(live) = self.live.as_ref() else { return };
+        match crate::programme::find(&live.program, number) {
+            Some(row) => self.jump(row),
+            None => {
+                let unit = crate::programme::unit(&live.program);
+                self.status = format!("Pas de {unit} {number} dans « {} »", live.program.title);
+            }
+        }
+    }
+
+    // ── Annonces ────────────────────────────────────────────────────────────────────────────────
+
+    /// Une annonce ou un écran de l'église va prendre le direct : on garde celui d'avant, pour y
+    /// revenir d'un clic. D'une annonce à l'autre, c'est toujours le texte d'avant qui est gardé.
+    fn interrupt(&mut self) {
+        if self.slideshow.active {
+            self.stop_slideshow();
+        }
+        let announcing = self.live.as_ref().is_some_and(|l| matches!(l.origin, Origin::Church | Origin::Notice));
+        if !announcing || self.interrupted.is_none() {
+            self.interrupted = Some((self.live.clone(), self.live_stage.hidden()));
+        }
+        self.countdown = None;
+        if self.live_stage.hidden() {
+            self.toggle_hidden();
+        }
+    }
+
+    /// Ce que l'annonce a interrompu : `None` hors d'une annonce, `Some("")` si rien n'était au direct.
+    pub fn interrupted_title(&self) -> Option<String> {
+        let (live, _) = self.interrupted.as_ref()?;
+        Some(live.as_ref().map_or_else(String::new, |l| l.program.title.clone()))
+    }
+
+    /// Retire l'annonce : le direct d'avant revient, à l'identique.
+    pub fn return_live(&mut self) {
+        self.countdown = None;
+        let Some((live, hidden)) = self.interrupted.take() else { return };
+        self.live = live;
+        if self.live.is_some() {
+            self.render(Target::Live);
+            self.status = "Au direct : le texte d'avant est revenu".into();
+        } else {
+            self.live_stage.clear();
+            self.taken = Some(Slide::new("", "", po_design::SlideSource::Custom));
+            self.on_air = None;
+            self.status = "Annonce retirée".into();
+        }
+        if hidden != self.live_stage.hidden() {
+            self.toggle_hidden();
+        }
+    }
+
+    /// Projette un message écrit sur le moment.
+    pub fn project_message(&mut self, cue: po_program::Cue) {
+        let text = cue.entries.first().map(|e| e.text.clone()).unwrap_or_default();
+        let Some(program) = Program::from_cue(&cue, &self.split) else { return };
+        self.interrupt();
+        self.live = Some(Shown { program, origin: Origin::Notice, items: Vec::new() });
+        self.render(Target::Live);
+        self.status = "Au direct : message".into();
+        let file = self.data_dir().map(|d| crate::notice::file(&d));
+        if let Err(e) = self.notice.remember(&text, file.as_deref()) {
+            po_core::journal::line(&format!("messages : non enregistrés ({e})"));
+        }
+    }
+
+    /// Lance le compte à rebours : il prend le direct jusqu'à ce qu'on l'arrête.
+    pub fn start_countdown(&mut self, countdown: Countdown) {
+        let now = service::now_seconds();
+        let Some(program) = Program::from_cue(&countdown.cue(now), &self.split) else { return };
+        self.interrupt();
+        self.live = Some(Shown { program, origin: Origin::Notice, items: Vec::new() });
+        self.countdown = Some(countdown);
+        self.render(Target::Live);
+        if let Some(c) = self.countdown.as_mut() {
+            c.tick(now);
+        }
+        self.status = "Au direct : compte à rebours".into();
+    }
+
+    /// La seconde suivante du compte à rebours.
+    fn tick_countdown(&mut self) {
+        let now = service::now_seconds();
+        let Some(c) = self.countdown.as_mut() else { return };
+        if c.tick(now) {
+            let cue = c.cue(now);
+            if let (Some(program), Some(live)) = (Program::from_cue(&cue, &self.split), self.live.as_mut()) {
+                live.program = program;
+                self.render(Target::Live);
+            }
+        }
+        if self.countdown.as_ref().is_some_and(|c| c.left(now) > 0) {
+            self.ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    fn notice_window(&mut self, ctx: &egui::Context) {
+        match self.notice.show(ctx, service::now_seconds(), self.countdown.as_ref()) {
+            Some(NoticeAction::Cue(cue)) => self.cue(Prepared { cue, origin: Origin::Notice }),
+            Some(NoticeAction::Take(cue)) => self.project_message(cue),
+            Some(NoticeAction::Countdown(countdown)) => self.start_countdown(countdown),
+            Some(NoticeAction::StopCountdown) => self.return_live(),
+            None => {}
+        }
+    }
+
     // ── Diaporama ───────────────────────────────────────────────────────────────────────────────
 
     /// Lance un diaporama : il prend le direct (celui d'avant reviendra à l'arrêt).
@@ -811,8 +981,11 @@ impl App {
             return;
         };
         if !self.slideshow.active {
-            self.slideshow_before = Some((self.live.clone(), self.live_stage.hidden()));
+            // Pendant une annonce, c'est le texte d'avant l'annonce qui reviendra.
+            let now = (self.live.clone(), self.live_stage.hidden());
+            self.slideshow_before = Some(self.interrupted.take().unwrap_or(now));
         }
+        self.countdown = None;
         if self.live_stage.hidden() {
             self.toggle_hidden();
         }
@@ -841,6 +1014,7 @@ impl App {
                 // Rien n'était au direct : les écrans se vident.
                 self.live_stage.clear();
                 self.taken = Some(Slide::new("", "", po_design::SlideSource::Custom));
+                self.on_air = None;
             }
             if hidden != self.live_stage.hidden() {
                 self.toggle_hidden();
@@ -1029,7 +1203,7 @@ impl App {
         let Some(program) = crate::media::cue(&[media], &label).and_then(|c| Program::from_cue(&c, &self.split)) else {
             return;
         };
-        self.abandon_slideshow();
+        self.interrupt();
         self.live = Some(Shown { program, origin: Origin::Church, items: Vec::new() });
         self.render(Target::Live);
         self.status = format!("Au direct : {label}");
@@ -1235,48 +1409,6 @@ impl App {
     /// Les écrans qui projettent, et la taille de rendu qui en découle.
     pub fn projection(&self) -> (usize, (u32, u32)) {
         (self.projectors.iter().filter(|p| !p.closing()).count(), self.render_size())
-    }
-
-    /// Le menu des écrans (clic droit sur « Projection ») : un écran coché projette.
-    fn screens_menu(&mut self, response: &egui::Response) {
-        response.context_menu(|ui| {
-            ui.set_min_width(260.0);
-            ui.label(RichText::new("PROJETER SUR").font(semibold(10.5)).color(FAINT));
-            for screen in crate::screens::list() {
-                let projector = Projector::on(screen.clone());
-                // `None` : rien ; `Some(None)` : la salle ; `Some(Some(genre))` : une sortie HDMI.
-                let current = self.projectors.iter().find(|p| **p == projector).map(|p| p.kind);
-                let on = current == Some(None);
-                if ui.add(egui::Button::selectable(on, &screen.label)).clicked() {
-                    if let Some(Some(kind)) = current {
-                        // Une sortie HDMI redevient la salle : on la ferme, puis on projette.
-                        self.toggle_output(screen.clone(), kind);
-                        self.toggle_projector(projector);
-                    } else {
-                        self.toggle_projector(projector);
-                    }
-                    ui.close();
-                }
-                // Une sortie HDMI sur cet écran (vers un mélangeur vidéo) : les sous-titres.
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    for kind in [po_web::ScreenKind::Subtitles] {
-                        let on = current == Some(Some(kind));
-                        if ui.add(egui::Button::selectable(on, RichText::new(kind.label()).size(11.5))).clicked() {
-                            self.toggle_output(screen.clone(), kind);
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if self.projecting() {
-                ui.separator();
-                if ui.button("Fermer toutes les projections").clicked() {
-                    self.toggle_projection();
-                    ui.close();
-                }
-            }
-        });
     }
 
     /// Le slide montré au direct et celui de l'Aperçu, une fois dessinés.
@@ -1815,7 +1947,11 @@ impl App {
 
     fn marks(&self) -> Marks {
         let mark = |s: &Option<Shown>| s.as_ref().map(|s| (s.origin.clone(), s.program.current_entry()));
-        Marks { preview: mark(&self.preview), live: mark(&self.live) }
+        Marks {
+            preview: mark(&self.preview),
+            live: mark(&self.live),
+            slides: self.slide_counts.with_split(&self.split),
+        }
     }
 
     // ── Fils de rendu et de recherche ───────────────────────────────────────────────────────────
@@ -1872,7 +2008,10 @@ impl App {
             let name = if target == Target::Live { "direct" } else { "apercu" };
             let frame = Frame::upload(&self.ctx, name, slide, done);
             match target {
-                Target::Live => self.live_stage.show(frame, self.design.animation, now),
+                Target::Live => {
+                    let animation = if self.countdown.is_some() { animation_off() } else { self.design.animation };
+                    self.live_stage.show(frame, animation, now);
+                }
                 Target::Preview => self.preview_stage.show(frame, animation_off(), now),
             }
         }
@@ -1935,10 +2074,12 @@ impl App {
                 Key2::Pastor => self.show_church(crate::media::ChurchScreen::Speaker),
                 Key2::Socials => self.show_church(crate::media::ChurchScreen::Socials),
                 Key2::Quote => self.open_quote(),
+                Key2::Message => self.notice.show_tab(crate::notice::Tab::Message),
+                Key2::Countdown => self.notice.show_tab(crate::notice::Tab::Countdown),
             }
         }
         let typing = self.ctx.egui_wants_keyboard_input();
-        // Ctrl+1 … Ctrl+5 : les pages du rail.
+        // Ctrl+1 … Ctrl+9 : les pages du menu.
         let pages = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
         for (key, page) in pages.into_iter().zip(Page::ALL) {
             if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
@@ -1955,8 +2096,10 @@ impl App {
             self.page = Page::Media;
         }
         if typing {
+            self.typed = None;
             return;
         }
+        self.type_number();
         // Les flèches, Début et Fin pilotent le direct (comme une télécommande de présentation).
         let ctx = self.ctx.clone();
         let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
@@ -1983,6 +2126,40 @@ impl App {
         }
     }
 
+    /// « 16 » puis Entrée : le direct va au verset 16 (au paragraphe, à la strophe…). Sans Entrée,
+    /// le numéro s'efface après trois secondes.
+    fn type_number(&mut self) {
+        if self.live.is_none() {
+            self.typed = None;
+            return;
+        }
+        let now = self.ctx.input(|i| i.time);
+        let digits: String = self.ctx.input(|i| {
+            let typed = i.events.iter().filter_map(|e| match e {
+                egui::Event::Text(t) => Some(t.as_str()),
+                _ => None,
+            });
+            typed.flat_map(str::chars).filter(char::is_ascii_digit).collect()
+        });
+        if !digits.is_empty() {
+            let (text, at) = self.typed.get_or_insert_with(|| (String::new(), now));
+            text.push_str(&digits);
+            text.truncate(4);
+            *at = now;
+        }
+        let Some((text, at)) = self.typed.clone() else { return };
+        if self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+            self.typed = None;
+            if let Ok(number) = text.parse() {
+                self.jump_to_number(number);
+            }
+        } else if now - at > 3.0 || self.ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.typed = None;
+        } else {
+            self.ctx.request_repaint_after(Duration::from_secs_f64((3.05 - (now - at)).max(0.05)));
+        }
+    }
+
     fn focus_page_search(&mut self) {
         match self.page {
             Page::Bible => self.bible.focus_search = true,
@@ -2006,6 +2183,8 @@ impl App {
     pub fn resume(&mut self) {
         let Some(snapshot) = self.recovery.take() else { return };
         self.abandon_slideshow();
+        self.interrupted = None;
+        self.countdown = None;
         self.live = Some(Shown { program: snapshot.program, origin: snapshot.origin, items: snapshot.items });
         if snapshot.hidden != self.live_stage.hidden() {
             self.toggle_hidden();
@@ -2052,12 +2231,15 @@ impl App {
         }
         let mut open = true;
         let checks = self.settings_view.checks.clone();
-        egui::Window::new("Contrôle avant culte").open(&mut open).collapsible(false).default_width(560.0).show(
-            ui.ctx(),
-            |ui| {
+        egui::Window::new("Contrôle avant culte")
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ui.ctx()))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ui.ctx(), |ui| {
                 crate::settings_page::checks_list(ui, &checks);
-            },
-        );
+            });
         self.preflight_open = open;
     }
 
@@ -2074,33 +2256,38 @@ impl App {
         let events = crate::history::read(&path);
         let mut open = true;
         let mut export: Option<(&str, String)> = None;
-        egui::Window::new("Historique du culte").open(&mut open).default_size([640.0, 420.0]).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} slide(s) aujourd'hui", events.len())).font(medium(12.5)).color(TEXT),
-                );
-                if widgets::button(ui, None, "Exporter en tableur", Tone::Secondary).clicked() {
-                    export = Some(("csv", crate::history::to_csv(&events)));
-                }
-                if widgets::button(ui, None, "Exporter en sous-titres (SRT)", Tone::Secondary)
-                    .on_hover_text("Calés sur le premier slide du jour (le début de l'enregistrement)")
-                    .clicked()
-                {
-                    let origin = events.first().map_or(0.0, |e| e.at);
-                    export = Some(("srt", crate::history::to_srt(&events, origin)));
-                }
+        egui::Window::new("Historique du culte")
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ui.ctx()))
+            .open(&mut open)
+            .default_size([640.0, 420.0])
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} slide(s) aujourd'hui", events.len())).font(medium(12.5)).color(TEXT),
+                    );
+                    if widgets::button(ui, None, "Exporter en tableur", Tone::Secondary).clicked() {
+                        export = Some(("csv", crate::history::to_csv(&events)));
+                    }
+                    if widgets::button(ui, None, "Exporter en sous-titres (SRT)", Tone::Secondary)
+                        .on_hover_text("Calés sur le premier slide du jour (le début de l'enregistrement)")
+                        .clicked()
+                    {
+                        let origin = events.first().map_or(0.0, |e| e.at);
+                        export = Some(("srt", crate::history::to_srt(&events, origin)));
+                    }
+                });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for e in events.iter().rev() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(crate::history::clock(e.at)).font(semibold(12.0)).color(ACCENT));
+                            ui.label(RichText::new(e.reference.replace('\n', " · ")).font(medium(12.0)).color(TEXT));
+                            let preview: String = e.text.chars().take(80).collect();
+                            ui.label(RichText::new(preview).font(regular(11.5)).color(MUTED));
+                        });
+                    }
+                });
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for e in events.iter().rev() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(crate::history::clock(e.at)).font(semibold(12.0)).color(ACCENT));
-                        ui.label(RichText::new(e.reference.replace('\n', " · ")).font(medium(12.0)).color(TEXT));
-                        let preview: String = e.text.chars().take(80).collect();
-                        ui.label(RichText::new(preview).font(regular(11.5)).color(MUTED));
-                    });
-                }
-            });
-        });
         self.history_open = open;
         if let Some((ext, body)) = export {
             let target = std::env::var_os("USERPROFILE")
@@ -2249,10 +2436,25 @@ impl App {
             .show_separator_line(false)
             .frame(crate::theme::card_frame(Shell::INNER as i8, gap(Shell::GAP, 0)))
             .show(ui, |ui| self.monitors(ui, now, shell));
-        egui::CentralPanel::no_frame().frame(crate::theme::card_frame(Shell::INNER as i8, gap(0, 0))).show(ui, |ui| {
-            crate::theme::panel_header(ui, Shell::INNER, self.page.label(), |_| {});
-            self.library(ui);
-        });
+        let central = egui::CentralPanel::no_frame()
+            .frame(crate::theme::card_frame(Shell::INNER as i8, gap(0, 0)))
+            .show(ui, |ui| {
+                let mut open = None;
+                // Les Réglages dessinent le leur : la rubrique ouverte et l'enregistrement.
+                if self.page != Page::Settings {
+                    crate::theme::page_header(ui, Shell::INNER, self.page.label(), self.page.hint(), |ui| {
+                        if self.page.is_library() {
+                            open = recents_menu(ui, &self.recents.list);
+                        }
+                    });
+                }
+                if let Some(recent) = open {
+                    self.open_recent(&recent);
+                }
+                self.library(ui);
+            });
+        self.toast(ui, now, central.response.rect);
+        self.notice_window(ui.ctx());
         self.add_window(ui);
         self.preflight_window(ui);
         self.history_window(ui);
@@ -2310,7 +2512,8 @@ impl App {
             self.edge(to_start);
         }
         if let Some(row) = goto {
-            self.jump(row);
+            // « 16 » puis Entrée, sur l'écran de projection : le verset 16, comme dans la régie.
+            self.jump_to_number(row + 1);
         }
         if hide {
             self.toggle_hidden();
@@ -2328,6 +2531,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.tick_slideshow(now);
+        self.tick_countdown();
         self.poll_restore();
         self.sync_office();
         self.poll_update();
@@ -2342,7 +2546,12 @@ impl App {
     /// l'heure. Rien ne part si rien n'a changé.
     fn sync_web(&mut self) {
         // Les sous-titres du slide au direct (redécoupés quand il change).
-        if let Some(slide) = self.live.as_ref().map(|l| l.program.slide())
+        let slide = self.live.as_ref().map(|l| match l.origin {
+            // Une annonce est pour la salle : pas de sous-titre.
+            Origin::Notice => Slide::new("", "", po_design::SlideSource::Custom),
+            _ => l.program.slide(),
+        });
+        if let Some(slide) = slide
             && self.subtitles.needs_cut(&slide)
         {
             let chunks = self.hub.subtitle_chunks(&slide.text, &self.subtitle_style());
@@ -2387,6 +2596,8 @@ impl App {
                     crate::media::MediaAction::Start(medias, title) => self.start_slideshow(medias, &title),
                     crate::media::MediaAction::Stop => self.stop_slideshow(),
                     crate::media::MediaAction::Church(screen) => self.show_church(screen),
+                    crate::media::MediaAction::Announce(tab) => self.notice.show_tab(tab),
+                    crate::media::MediaAction::Quote => self.open_quote(),
                 }
             }
             return;
@@ -2537,87 +2748,68 @@ impl App {
         }
     }
 
-    fn command_bar(&mut self, ui: &mut Ui, shell: Shell) {
-        ui.horizontal_centered(|ui| {
-            logo_mark(ui);
-            if shell.width >= 1100.0 {
-                ui.label(RichText::new("Project-On").font(bold(13.0)).color(TEXT));
+    /// Rouvre un texte passé récemment au direct, dans sa bibliothèque et dans l'Aperçu.
+    pub fn open_recent(&mut self, recent: &Recent) {
+        let Some(db) = self.db.as_ref() else { return };
+        let prepared = match &recent.origin {
+            Origin::Sermon(id) => {
+                self.page = Page::Sermons;
+                self.sermons.search_mode = false;
+                self.sermons.open(db, *id, None)
             }
-            if shell.width >= 1280.0 {
-                widgets::chip(ui, if cfg!(feature = "bascule") { "3.0" } else { "3.0 bêta" }, ACCENT);
+            Origin::Chapter { translation, book, chapter } => {
+                self.page = Page::Bible;
+                self.bible.open(db, *translation, *book, *chapter, None, None)
             }
-            if !shell.narrow() {
-                ui.add_space(4.0);
-                let (sep, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
-                ui.painter().rect_filled(sep, CornerRadius::ZERO, BORDER);
+            Origin::Verses { translation, book, chapter, first } => {
+                // La plage entière : son premier et son dernier verset sont dans son titre.
+                let last = recent.title.rsplit(['-', ',']).next().and_then(|n| n.trim().parse().ok());
+                let first = *first as i64 + 1;
+                self.page = Page::Bible;
+                self.bible.open(db, *translation, *book, *chapter, Some(first), last.filter(|l| *l > first))
             }
-            ui.add_space(if shell.narrow() { 4.0 } else { 6.0 });
-            // La place laissée à droite : l'horloge, les écrans Web et la projection.
-            let right = if shell.narrow() { 150.0 } else { 330.0 };
-            let width = (ui.available_width() - right).clamp(140.0, 380.0);
-            let hint = if width < 260.0 { "Rechercher…  Ctrl+K" } else { "Rechercher partout…  Ctrl+K" };
-            let r = widgets::search_field(ui, &mut self.global.query, hint, width);
-            if std::mem::take(&mut self.global.focus) {
-                r.request_focus();
+            Origin::Hymn(id) => {
+                self.page = Page::Hymns;
+                self.hymns.open(db, *id, None, self.split.hymn_repeat_chorus)
             }
-            // Taper ici mène à la page Recherche (ses filtres et ses résultats).
-            if r.changed() {
-                self.global.typed();
-                if !self.global.query.trim().is_empty() {
-                    self.page = Page::Search;
+            Origin::BookChapter(id) => {
+                let key = db.book_of_chapter(*id).ok().flatten().map(|b| b.key).unwrap_or_default();
+                if self.books.handles(&key) {
+                    self.page = Page::Books;
+                    self.books.open(db, *id, None)
+                } else {
+                    self.page = Page::Expose;
+                    self.expose.open(db, *id, None)
                 }
             }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                self.global.search_now();
-                self.page = Page::Search;
-            }
-            self.global.advance(ui.ctx(), self.db_path.as_ref(), self.bible.translation);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !shell.narrow() {
-                    let clock = chrono_now();
-                    ui.label(RichText::new(clock).font(medium(12.0)).color(MUTED));
-                    ui.add_space(6.0);
-                }
-                if let Some(web) = self.web.as_mut() {
-                    web.button(ui);
-                }
-                ui.add_space(4.0);
-                let label = match self.projectors.as_slice() {
-                    [] => "Projection fermée".to_string(),
-                    [p] => format!("Projection · {}", p.label()),
-                    many => format!("Projection · {} écrans", many.len()),
-                };
-                let tip = format!(
-                    "{label}\nOuvrir ou fermer la projection ({}) ; clic droit : choisir les écrans",
-                    self.shortcuts.text(Key2::Projection)
-                );
-                let tone = if self.projecting() { Tone::Primary(LIVE) } else { Tone::Secondary };
-                // Fenêtre étroite : l'icône seule (le libellé reste dans l'infobulle).
-                let shown = if shell.narrow() { "" } else { label.as_str() };
-                let r = widgets::button(ui, Some(Icon::Cast), shown, tone).on_hover_text(tip);
-                if r.clicked() {
-                    self.toggle_projection();
-                }
-                self.screens_menu(&r);
-            });
-        });
+            Origin::Playlist(_) | Origin::Slideshow | Origin::Church | Origin::Notice => None,
+        };
+        match prepared {
+            Some(p) => self.cue(p),
+            None => self.status = format!("« {} » est introuvable : il a été supprimé.", recent.title),
+        }
     }
 
     /// Ouvre un résultat de la recherche globale dans sa bibliothèque et le prépare dans l'Aperçu ;
     /// `take` : l'envoie aussi au direct.
-    fn open_target(&mut self, target: &search::Target, take: bool) {
+    fn open_target(&mut self, target: &Goto, take: bool) {
         let Some(db) = self.db.as_ref() else { return };
         let prepared = match target {
-            search::Target::Verse { translation, book, chapter, verse, verse_end } => {
+            Goto::Hymn { id, stanza } => {
+                self.page = Page::Hymns;
+                let index = db.stanzas(*id).ok().and_then(|s| s.iter().position(|x| x.stanza_no == *stanza));
+                self.hymns.open(db, *id, index, self.split.hymn_repeat_chorus)
+            }
+            Goto::Passage(search::Target::Verse { translation, book, chapter, verse, verse_end }) => {
                 self.page = Page::Bible;
                 self.bible.open(db, *translation, *book, *chapter, *verse, *verse_end)
             }
-            search::Target::Sermon { sermon_id, reference } => {
+            Goto::Passage(search::Target::Sermon { sermon_id, reference }) => {
                 self.page = Page::Sermons;
                 self.sermons.search_mode = false;
                 self.sermons.open(db, *sermon_id, reference.as_deref())
             }
-            search::Target::Book { chapter_id, raw_ref } => {
+            Goto::Passage(search::Target::Book { chapter_id, raw_ref }) => {
                 let key = db.book_of_chapter(*chapter_id).ok().flatten().map(|b| b.key).unwrap_or_default();
                 if self.books.handles(&key) {
                     self.page = Page::Books;
@@ -2634,310 +2826,40 @@ impl App {
             self.apply(if take { Action::Take(p) } else { Action::Cue(p) });
         }
     }
-
-    fn rail(&mut self, ui: &mut Ui, shell: Shell) {
-        ui.add_space(6.0);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let labels = shell.rail_labels;
-        // Une fenêtre basse : des lignes plus serrées, pour que les dix pages tiennent.
-        let row = if shell.height < 640.0 { 25.0 } else { 28.0 };
-        for (i, page) in Page::ALL.into_iter().enumerate() {
-            let tip = format!("{} (Ctrl+{})", page.label(), i + 1);
-            if rail_row(ui, self.page == page, page, page.icon(), (labels, row), &tip) {
-                self.page = page;
-            }
-        }
-        ui.add_space(6.0);
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line.shrink2(vec2(6.0, 0.0)), CornerRadius::ZERO, BORDER);
-        ui.add_space(6.0);
-        let extra = [
-            (Page::Designs, Icon::SwatchBook, "Designs, sous-titres, NDI et HDMI (Ctrl+7)"),
-            (Page::Settings, Icon::Settings, "Réglages, sauvegardes, contrôle avant culte (Ctrl+8)"),
-            (Page::Media, Icon::Image, "Médias : le diaporama d'un dossier d'images (Ctrl+9)"),
-            (Page::Search, Icon::Search, "Chercher dans la Bible, les prédications, l'Exposé et les livres (Ctrl+K)"),
-        ];
-        for (page, icon, tip) in extra {
-            if rail_row(ui, self.page == page, page, icon, (labels, row), tip) {
-                self.page = page;
-                if page == Page::Search {
-                    self.global.focus = true;
-                }
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            ui.add_space(4.0);
-            let r = if labels {
-                let w = ui.available_width() - 8.0;
-                widgets::button_sized(ui, w, Size::Normal, Some(Icon::Info), "Raccourcis  F1", Tone::Secondary, true)
-            } else {
-                widgets::icon_button(ui, Icon::Info, "Raccourcis clavier (F1)")
-            };
-            if r.clicked() {
-                self.help = !self.help;
-            }
-        });
-    }
-
-    fn monitors(&mut self, ui: &mut Ui, now: f64, shell: Shell) {
-        crate::theme::panel_header(ui, Shell::INNER, "Sorties", |_| {});
-        let width = ui.available_width();
-        // L'Aperçu et le Direct côte à côte, petits (façon ProPresenter).
-        let gap = 8.0;
-        let half = ((width - gap) / 2.0).floor();
-        let height = (half * 9.0 / 16.0).round();
-        // Une colonne étroite : les commandes sans leur raccourci (il reste dans l'infobulle).
-        let short = width < 380.0;
-        let top = ui.cursor().min;
-        let left = egui::Rect::from_min_size(top, vec2(half, 20.0 + height));
-        let right = egui::Rect::from_min_size(pos2(top.x + half + gap, top.y), vec2(half, 20.0 + height));
-        ui.allocate_rect(left.union(right), Sense::hover());
-        // Aperçu.
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
-        monitor_header(&mut child, "APERÇU", PREVIEW, self.preview.as_ref());
-        let rect = egui::Rect::from_min_size(pos2(left.min.x, left.max.y - height), vec2(half, height));
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-        self.preview_stage.paint(ui.painter(), rect, now);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.5, if self.preview.is_some() { PREVIEW } else { BORDER_STRONG }),
-            egui::StrokeKind::Outside,
-        );
-        if self.preview.is_none() {
-            widgets::paint_wrapped(
-                ui,
-                rect.center() - vec2(rect.width() / 2.0 - 10.0, 14.0),
-                "Cliquez un verset, une strophe ou un paragraphe",
-                regular(11.0),
-                FAINT,
-                rect.width() - 20.0,
-                2,
-            );
-        }
-        // Direct.
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::top_down(Align::Min)));
-        monitor_header(&mut child, "DIRECT", LIVE, self.live.as_ref());
-        let rect = egui::Rect::from_min_size(pos2(right.min.x, right.max.y - height), vec2(half, height));
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-        self.live_stage.paint(ui.painter(), rect, now);
-        if let Some(texture) = self.video.as_ref().and_then(|v| v.texture()) {
-            crate::video::paint(ui.painter(), rect, texture);
-        }
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.5, if self.live.is_some() { LIVE } else { BORDER_STRONG }),
-            egui::StrokeKind::Outside,
-        );
-        if self.live_stage.hidden() {
-            ui.painter().text(rect.left_top() + vec2(6.0, 6.0), Align2::LEFT_TOP, "TEXTE MASQUÉ", semibold(10.5), WARN);
-        }
-        ui.add_space(8.0);
-        let take_key = self.shortcuts.text(Key2::Take);
-        let take = if short { "Envoyer au direct".to_string() } else { format!("Envoyer au direct   {take_key}") };
-        let size = if shell.short() { Size::Large } else { Size::Hero };
-        if widgets::button_sized(ui, width, size, Some(Icon::Cast), &take, Tone::Primary(LIVE), self.preview.is_some())
-            .on_hover_text(format!("Envoyer l'Aperçu au direct ({take_key})"))
-            .clicked()
-        {
-            self.take();
-        }
-        ui.add_space(6.0);
-        self.video_controls(ui);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let live = self.live.is_some();
-            let arrow = 34.0;
-            if widgets::button_sized(ui, arrow, Size::Large, Some(Icon::ChevronLeft), "", Tone::Secondary, live)
-                .on_hover_text("Slide précédent (Page précédente, ←)")
-                .clicked()
-            {
-                self.step(-1);
-            }
-            let hide_label = if self.live_stage.hidden() { "Afficher" } else { "Masquer" };
-            let hide_key = self.shortcuts.text(Key2::Hide);
-            let hide = if short { hide_label.to_string() } else { format!("{hide_label}  {hide_key}") };
-            let icon = if self.live_stage.hidden() { Icon::Eye } else { Icon::EyeOff };
-            let w = ((width - arrow * 2.0 - 18.0) / 2.0).floor().max(36.0);
-            // Étroits : le libellé sans icône, puis l'icône seule (le libellé reste dans l'infobulle).
-            let tiny = w < 74.0;
-            let bare = w < 118.0;
-            let hide = if tiny { String::new() } else { hide };
-            let icon = (!bare || tiny).then_some(icon);
-            if widgets::button_sized(ui, w, Size::Large, icon, &hide, Tone::Secondary, true)
-                .on_hover_text(format!("{hide_label} le texte ({hide_key})"))
-                .clicked()
-            {
-                self.toggle_hidden();
-            }
-            let proj = match (self.projecting(), short) {
-                (true, true) => "Fermer",
-                (true, false) => "Fermer la projection",
-                (false, true) => "Projeter",
-                (false, false) => "Projection",
-            };
-            let proj = match (tiny, short) {
-                (true, _) => String::new(),
-                (false, true) => proj.to_string(),
-                (false, false) => format!("{proj}  {}", self.shortcuts.text(Key2::Projection)),
-            };
-            let tone = if self.projecting() { Tone::Primary(LIVE) } else { Tone::Secondary };
-            let icon = (!bare || tiny).then_some(Icon::Monitor);
-            let r = widgets::button_sized(ui, w, Size::Large, icon, &proj, tone, true).on_hover_text(format!(
-                "Ouvrir ou fermer la projection ({}) ; clic droit : choisir les écrans",
-                self.shortcuts.text(Key2::Projection)
-            ));
-            if r.clicked() {
-                self.toggle_projection();
-            }
-            self.screens_menu(&r);
-            if widgets::button_sized(ui, arrow, Size::Large, Some(Icon::ChevronRight), "", Tone::Secondary, live)
-                .on_hover_text("Slide suivant (Page suivante, →)")
-                .clicked()
-            {
-                self.step(1);
-            }
-        });
-        ui.add_space(8.0);
-        // Le programme au direct : chaque slide, cliquable.
-        let Some(live) = self.live.as_ref() else {
-            crate::theme::panel_header(ui, Shell::INNER, "Programme au direct", |_| {});
-            return;
-        };
-        let title = format!("Programme au direct · {} slides", live.program.len());
-        crate::theme::panel_header(ui, Shell::INNER, &title, |_| {});
-        let current = live.program.current();
-        let mut jump = None;
-        let rows: Vec<(String, String)> =
-            live.program.slides.iter().map(|s| (s.reference.clone(), s.text.replace('\n', " "))).collect();
-        let mut area = ScrollArea::vertical().id_salt("programme-direct").auto_shrink([false, false]);
-        const ROW: f32 = 28.0;
-        if std::mem::take(&mut self.follow_live) {
-            area = area.vertical_scroll_offset(crate::library::scroll_offset(ui, current, ROW));
-        }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(ui, ROW, rows.len(), |ui, range| {
-            for i in range {
-                let (reference, text) = &rows[i];
-                let on = i == current;
-                let (rect, r) = widgets::list_row(ui, false, ROW, reference);
-                if on {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(crate::theme::RADIUS),
-                        PANEL.lerp_to_gamma(LIVE, 0.14),
-                    );
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
-                        CornerRadius::ZERO,
-                        LIVE,
-                    );
-                }
-                let r_rect = widgets::paint_text(
-                    ui,
-                    pos2(rect.min.x + 10.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    reference,
-                    semibold(11.5),
-                    if on { LIVE } else { ACCENT },
-                    (rect.width() * 0.4).max(60.0),
-                );
-                widgets::paint_text(
-                    ui,
-                    pos2(r_rect.max.x + 10.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    text,
-                    regular(11.5),
-                    if on { TEXT } else { MUTED },
-                    (rect.max.x - r_rect.max.x - 20.0).max(10.0),
-                );
-                if r.clicked() {
-                    jump = Some(i);
-                }
-            }
-        });
-        if let Some(row) = jump {
-            self.jump(row);
-        }
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui, shell: Shell) {
-        ui.horizontal_centered(|ui| {
-            widgets::dot(ui, if self.live.is_some() { LIVE } else { PREVIEW });
-            ui.add(egui::Label::new(RichText::new(&self.status).font(medium(11.0)).color(MUTED)).truncate());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(l) = self.locations.as_ref().filter(|_| !shell.narrow()) {
-                    ui.label(
-                        RichText::new(format!("Données : {}", l.beta.root().display()))
-                            .font(regular(10.5))
-                            .color(FAINT),
-                    )
-                    .on_hover_text(if cfg!(feature = "bascule") {
-                        "Le dossier des données de Project-On : base, playlists et réglages."
-                    } else {
-                        "La bêta travaille sur une copie : la 2.8 et ses données ne sont jamais modifiées."
-                    });
-                }
-            });
-        });
-    }
-
-    fn help_window(&mut self, ui: &mut Ui) {
-        let mut open = self.help;
-        egui::Window::new("Raccourcis clavier")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(420.0)
-            .show(ui.ctx(), |ui| {
-                egui::Grid::new("raccourcis").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                    for (action, _, label, _) in shortcuts::ACTIONS {
-                        ui.label(RichText::new(label).font(regular(12.5)).color(TEXT));
-                        let key = self.shortcuts.text(action);
-                        ui.label(
-                            RichText::new(if key.is_empty() { "—" } else { key }).font(semibold(12.5)).color(ACCENT),
-                        );
-                        ui.end_row();
-                    }
-                    for (label, key) in [
-                        ("Slide suivant / précédent", "→ ↓ / ← ↑"),
-                        ("Premier / dernier slide", "Début / Fin"),
-                        ("Pages du rail", "Ctrl+1 … Ctrl+5"),
-                        ("Fermer la projection (sur l'écran de projection)", "Échap"),
-                    ] {
-                        ui.label(RichText::new(label).font(regular(12.5)).color(TEXT));
-                        ui.label(RichText::new(key).font(semibold(12.5)).color(MUTED));
-                        ui.end_row();
-                    }
-                });
-            });
-        self.help = open;
-    }
 }
 
-/// Le logo de Project-On dans la barre du haut, sur une ombre douce.
-fn logo_mark(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-    crate::theme::paint_logo(ui.painter(), rect);
-}
-
-fn monitor_header(ui: &mut Ui, title: &str, color: Color32, shown: Option<&Shown>) {
-    ui.horizontal(|ui| {
-        ui.set_height(20.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::status_pill(ui, title, color);
-        if let Some(s) = shown {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{}/{}", s.program.current() + 1, s.program.len()))
-                        .font(medium(11.0))
-                        .color(MUTED),
-                );
-                ui.add(egui::Label::new(RichText::new(&s.program.title).font(regular(11.0)).color(MUTED)).truncate());
-            });
+/// « Récents » : les textes passés dernièrement au direct ; celui choisi.
+fn recents_menu(ui: &mut Ui, list: &[Recent]) -> Option<Recent> {
+    let mut chosen = None;
+    let r = widgets::button(ui, Some(Icon::History), "Récents", Tone::Secondary)
+        .on_hover_text("Les textes passés dernièrement au direct");
+    egui::Popup::menu(&r).width(300.0).show(|ui| {
+        ui.set_width(300.0);
+        if list.is_empty() {
+            let text = "Ce que vous envoyez au direct se retrouve ici.";
+            ui.label(RichText::new(text).font(regular(12.0)).color(MUTED));
+        }
+        for recent in list {
+            let (rect, r) = widgets::list_row(ui, false, 28.0, &format!("Récent : {}", recent.title));
+            let icon = match recent.origin {
+                Origin::Sermon(_) => Icon::Mic,
+                Origin::Hymn(_) => Icon::Music,
+                Origin::BookChapter(_) => Icon::Library,
+                _ => Icon::BookOpen,
+            };
+            let y = rect.center().y;
+            let glyph = egui::Rect::from_center_size(egui::pos2(rect.min.x + 14.0, y), vec2(13.0, 13.0));
+            icons::paint(ui.painter(), glyph, icon, MUTED);
+            let at = egui::pos2(rect.min.x + 30.0, y);
+            let room = rect.width() - 38.0;
+            widgets::paint_text(ui, at, Align2::LEFT_CENTER, &recent.title, regular(12.5), TEXT, room);
+            if r.clicked() {
+                chosen = Some(recent.clone());
+                ui.close();
+            }
         }
     });
+    chosen
 }
 
 /// Le grand logo des écrans d'accueil et d'attente.
@@ -3002,91 +2924,6 @@ fn waiting(ui: &mut Ui, title: &str, message: &str) {
             ui.label(RichText::new(message).font(regular(13.5)).color(MUTED));
         });
     });
-}
-
-/// Les barres du haut et du bas : posées sur le fond, sans carte.
-fn bar_frame() -> egui::Frame {
-    egui::Frame::new().fill(crate::theme::HEADER).inner_margin(Margin::symmetric(10, 0))
-}
-
-/// La disposition de la régie selon la taille de la fenêtre : en plein écran, sur un portable, ou
-/// dans une moitié d'écran à côté d'un autre logiciel (l'ancrage de Windows 11).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Shell {
-    /// La largeur de la fenêtre (points d'interface).
-    width: f32,
-    /// Sa hauteur.
-    height: f32,
-    /// La largeur du rail, et s'il montre les libellés (sinon les icônes seules).
-    rail: f32,
-    rail_labels: bool,
-    /// La largeur de la colonne Aperçu / Direct.
-    monitors: f32,
-}
-
-impl Shell {
-    const BAR: f32 = 34.0;
-    const STATUS: f32 = 22.0;
-    /// La marge intérieure des panneaux, et celle du rail.
-    const INNER: f32 = 8.0;
-    const RAIL_INNER: f32 = 0.0;
-    /// L'espace entre les panneaux : un point, où se voit le filet.
-    const GAP: i8 = 1;
-    /// Les deux bandes d'en-tête de la colonne (Sorties, Programme au direct).
-    const HEADERS: f32 = 2.0 * crate::theme::HEADER_HEIGHT;
-
-    fn of(size: egui::Vec2) -> Self {
-        let (width, height) = (size.x, size.y);
-        let rail_labels = width >= 1280.0;
-        let rail = if rail_labels { 156.0 } else { 48.0 };
-        // L'Aperçu et le Direct côte à côte (refonte du 15 décembre 2026, façon ProPresenter) :
-        // petits, en haut de la colonne ; sous eux, l'envoi au direct, les commandes et le programme.
-        // La colonne s'étrécit si la fenêtre est basse, pour garder quelques lignes du programme.
-        let column = height - Self::BAR - Self::STATUS - 2.0;
-        let around = Self::HEADERS + 2.0 * Self::INNER + 20.0 + 30.0 + 24.0 + 24.0 + 110.0;
-        let monitor_h = (column - around).max(60.0);
-        let by_height = monitor_h * 16.0 / 9.0 * 2.0 + 8.0 + 2.0 * Self::INNER;
-        let by_width = (width * 0.31).clamp(280.0, 500.0);
-        // La bibliothèque garde au moins 320 points.
-        let room = width - rail - 2.0 * f32::from(Self::GAP) - 320.0;
-        let monitors = by_width.min(by_height).min(room).max(240.0);
-        Shell { width, height, rail, rail_labels, monitors }
-    }
-
-    /// Une fenêtre étroite (moitié d'un écran de portable) : barre réduite à l'essentiel.
-    fn narrow(self) -> bool {
-        self.width < 1000.0
-    }
-
-    /// Une fenêtre basse : boutons du direct moins hauts.
-    fn short(self) -> bool {
-        self.height < 820.0
-    }
-}
-
-/// Une ligne du rail : l'icône, et le libellé si la place le permet (sinon dans l'infobulle).
-/// Vrai si elle est cliquée.
-fn rail_row(ui: &mut Ui, selected: bool, page: Page, icon: Icon, (labels, height): (bool, f32), tip: &str) -> bool {
-    let (rect, r) = widgets::list_row(ui, selected, height, page.label());
-    let center = if labels { pos2(rect.min.x + 18.0, rect.center().y) } else { rect.center() };
-    icons::paint(
-        ui.painter(),
-        egui::Rect::from_center_size(center, vec2(14.0, 14.0)),
-        icon,
-        if selected { ACCENT } else { MUTED },
-    );
-    if labels {
-        widgets::paint_text(
-            ui,
-            pos2(rect.min.x + 34.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            page.label(),
-            if selected { semibold(12.0) } else { regular(12.0) },
-            if selected { TEXT } else { MUTED },
-            rect.width() - 44.0,
-        );
-    }
-    r.on_hover_text(tip).clicked()
 }
 
 /// La date locale « 2026-11-11 ».

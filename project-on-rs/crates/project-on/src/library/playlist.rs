@@ -13,6 +13,7 @@ use egui::{
 };
 use po_db::{Database, Folder, PlaylistItem, Section};
 
+use super::{Columns, Side};
 use crate::icons;
 use crate::playlist::{drop_selection, item_kind, move_selection};
 use crate::service::{self, Tracker, clock, describe_delay, format_duration};
@@ -135,6 +136,10 @@ pub struct PlaylistView {
     pub start_time: String,
     pub show_plan: bool,
     selected_section: Option<i64>,
+    /// Fenêtre étroite : la liste des playlists, ou celle qui est ouverte.
+    side: Side,
+    /// La playlist montrée au dernier passage : une autre s'ouvre à la place de la liste.
+    shown: Option<i64>,
     /// La liste des slides a le clavier (Suppr, Ctrl+D, Ctrl+A…).
     list_focus: bool,
     message: Option<String>,
@@ -237,28 +242,27 @@ impl PlaylistView {
     ) -> Vec<PlaylistAction> {
         self.ensure_loaded(db);
         let mut actions = Vec::new();
-        let left = 250.0;
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(left, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left);
-                self.folder_column(ui, &mut actions);
-            });
-            ui.add_space(10.0);
-            ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                self.items_column(ui, marks, tracker, undo_available, &mut actions);
-            });
+        if self.shown != self.folder {
+            self.shown = self.folder;
+            self.side = if self.folder.is_some() { Side::Content } else { Side::List };
+        }
+        let shape = Columns { share: 0.28, min: 170.0, max: 230.0, single: 430.0, back: "Toutes les playlists" };
+        let back = super::columns(ui, shape, self.side, |ui, side| match side {
+            Side::List => self.folder_column(ui, &mut actions),
+            Side::Content => self.items_column(ui, marks, tracker, undo_available, &mut actions),
         });
+        if back {
+            self.side = Side::List;
+        }
         self.keyboard(ui, &mut actions);
         self.dialogs(ui, &mut actions);
         actions
     }
 
     fn folder_column(&mut self, ui: &mut Ui, actions: &mut Vec<PlaylistAction>) {
-        widgets::section_with(ui, "Playlists", |ui| {
-            if widgets::button(ui, Some(icons::Icon::Plus), "Nouvelle", Tone::Secondary).clicked() {
-                self.dialog = Some(Dialog::Folder { id: None, name: String::new() });
-            }
-        });
+        if widgets::button(ui, Some(icons::Icon::Plus), "Nouvelle", Tone::Secondary).clicked() {
+            self.dialog = Some(Dialog::Folder { id: None, name: String::new() });
+        }
         ui.add_space(4.0);
         if self.folders.is_empty() {
             super::empty(ui, "Aucune playlist : « Nouvelle » en crée une.");
@@ -267,15 +271,12 @@ impl PlaylistView {
         ScrollArea::vertical().id_salt("playlists").auto_shrink([false, false]).show(ui, |ui| {
             for (folder, count) in self.folders.clone() {
                 let selected = Some(folder.id) == self.folder;
-                let r = super::item_row(
-                    ui,
-                    selected,
-                    &folder.name,
-                    &format!("{count} slide{}", if count > 1 { "s" } else { "" }),
-                    None,
-                );
-                if r.clicked() && !selected {
-                    actions.push(PlaylistAction::SelectFolder(folder.id));
+                let r = super::item_row(ui, selected, &folder.name, &crate::rows::count(count, "slide"), None);
+                if r.clicked() {
+                    self.side = Side::Content;
+                    if !selected {
+                        actions.push(PlaylistAction::SelectFolder(folder.id));
+                    }
                 }
                 r.context_menu(|ui| {
                     if ui.button("Renommer…").clicked() {
@@ -294,133 +295,125 @@ impl PlaylistView {
     fn toolbar(&mut self, ui: &mut Ui, undo_available: bool, actions: &mut Vec<PlaylistAction>) {
         let has_folder = self.folder.is_some();
         let selection = self.selection();
-        // Sur une régie étroite, la barre passe à la ligne au lieu de déborder sous les moniteurs.
-        ui.horizontal_wrapped(|ui| {
-            if widgets::button_at(
-                ui,
-                Size::Normal,
-                Some(icons::Icon::Plus),
-                "Nouveau slide",
-                Tone::Secondary,
-                has_folder,
-            )
-            .clicked()
+        let some = !selection.is_empty();
+        let images = self.items.iter().any(|i| {
+            i.source == "media"
+                && (crate::playlist::is_image_file(&i.background) || crate::video::is_video_file(&i.background))
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let normal = Size::Normal;
+            // Une page étroite garde les icônes ; leur nom est dans l'infobulle.
+            let wide = ui.available_width() > 560.0;
+            let tight = ui.available_width() < 400.0;
+            let plus = Some(icons::Icon::Plus);
+            let new = if tight { "" } else { "Nouveau slide" };
+            if widgets::button_at(ui, normal, plus, new, Tone::Secondary, has_folder)
+                .on_hover_text("Écrire un slide dans cette playlist")
+                .clicked()
             {
                 self.dialog = Some(Dialog::Item { id: None, reference: String::new(), text: String::new() });
             }
             let one = (selection.len() == 1).then(|| selection[0]);
-            if widgets::button_at(ui, Size::Normal, None, "Modifier", Tone::Secondary, one.is_some()).clicked()
-                && let Some(item) = one.and_then(|id| self.items.iter().find(|i| i.id == id))
+            if wide
+                && widgets::button_at(ui, normal, None, "Modifier", Tone::Secondary, one.is_some()).clicked()
+                && let Some(id) = one
             {
-                self.dialog = Some(Dialog::Item {
-                    id: Some(item.id),
-                    reference: item.reference.clone(),
-                    text: item.text.clone(),
-                });
+                self.edit_item(id);
             }
-            if widgets::button_at(
-                ui,
-                Size::Normal,
-                Some(icons::Icon::X),
-                "Supprimer",
-                Tone::Danger,
-                !selection.is_empty(),
-            )
-            .on_hover_text("Supprimer les slides choisis (Suppr) ; Ctrl+Z annule")
-            .clicked()
-            {
-                actions.push(PlaylistAction::Delete(selection.clone()));
-            }
-            if widgets::button_at(
-                ui,
-                Size::Normal,
-                Some(icons::Icon::ChevronUp),
-                "",
-                Tone::Secondary,
-                !selection.is_empty(),
-            )
-            .on_hover_text("Monter les slides choisis (Ctrl+↑)")
-            .clicked()
+            let up = Some(icons::Icon::ChevronUp);
+            if widgets::button_at(ui, normal, up, "", Tone::Secondary, some)
+                .on_hover_text("Monter les slides choisis (Ctrl+↑)")
+                .clicked()
             {
                 self.move_selected(-1, actions);
             }
-            if widgets::button_at(
-                ui,
-                Size::Normal,
-                Some(icons::Icon::ChevronDown),
-                "",
-                Tone::Secondary,
-                !selection.is_empty(),
-            )
-            .on_hover_text("Descendre les slides choisis (Ctrl+↓)")
-            .clicked()
+            let down = Some(icons::Icon::ChevronDown);
+            if widgets::button_at(ui, normal, down, "", Tone::Secondary, some)
+                .on_hover_text("Descendre les slides choisis (Ctrl+↓)")
+                .clicked()
             {
                 self.move_selected(1, actions);
             }
-            if widgets::button_at(
-                ui,
-                Size::Normal,
-                Some(icons::Icon::Refresh),
-                "Annuler",
-                Tone::Secondary,
-                undo_available,
-            )
-            .on_hover_text("Annuler la dernière modification des playlists (Ctrl+Z)")
-            .clicked()
+            if wide
+                && widgets::button_at(ui, normal, Some(icons::Icon::X), "Supprimer", Tone::Danger, some)
+                    .on_hover_text("Supprimer les slides choisis (Suppr) ; Ctrl+Z annule")
+                    .clicked()
+            {
+                actions.push(PlaylistAction::Delete(selection.clone()));
+            }
+            let undo = if tight { "" } else { "Annuler" };
+            if undo_available
+                && widgets::button_at(ui, normal, Some(icons::Icon::Refresh), undo, Tone::Secondary, true)
+                    .on_hover_text("Annuler la dernière modification des playlists (Ctrl+Z)")
+                    .clicked()
             {
                 actions.push(PlaylistAction::Undo);
             }
-            let images = self.items.iter().any(|i| {
-                i.source == "media"
-                    && (crate::playlist::is_image_file(&i.background) || crate::video::is_video_file(&i.background))
-            });
-            if widgets::button_at(ui, Size::Normal, None, "Diaporama", Tone::Secondary, images)
-                .on_hover_text("Les images et vidéos de la playlist défilent au direct ; une flèche rend la main")
-                .clicked()
-            {
-                actions.push(PlaylistAction::Slideshow);
-            }
-            if widgets::button_at(ui, Size::Normal, None, "Exporter", Tone::Secondary, has_folder)
-                .on_hover_text("Dans « Documents\\Project-On playlists », avec ses images (format de la 2.8)")
-                .clicked()
-            {
-                actions.push(PlaylistAction::Export);
-            }
-            let import = widgets::button(ui, None, "Importer…", Tone::Secondary).on_hover_text(
-                "Une playlist exportée par la 2.8 ou la 3.0, déposée dans « Documents\\Project-On playlists »",
-            );
-            egui::Popup::menu(&import).show(|ui| {
-                ui.set_min_width(320.0);
-                let files = exchange_files();
-                if files.is_empty() {
-                    ui.label("Déposez les playlists exportées dans « Documents\\Project-On playlists ».");
+            let more = widgets::icon_button(ui, icons::Icon::Ellipsis, "Diaporama, exporter, importer");
+            egui::Popup::menu(&more).width(300.0).show(|ui| {
+                ui.set_min_width(300.0);
+                if !wide {
+                    if ui.add_enabled(one.is_some(), egui::Button::new("Modifier le slide…")).clicked()
+                        && let Some(id) = one
+                    {
+                        self.edit_item(id);
+                    }
+                    if ui.add_enabled(some, egui::Button::new("Supprimer les slides choisis")).clicked() {
+                        actions.push(PlaylistAction::Delete(selection.clone()));
+                    }
+                    ui.separator();
                 }
+                if ui
+                    .add_enabled(images, egui::Button::new("Lancer le diaporama de la playlist"))
+                    .on_hover_text("Ses images et ses vidéos défilent au direct ; une flèche rend la main")
+                    .on_disabled_hover_text("Cette playlist n'a ni image ni vidéo")
+                    .clicked()
+                {
+                    actions.push(PlaylistAction::Slideshow);
+                }
+                if ui
+                    .add_enabled(has_folder, egui::Button::new("Exporter cette playlist"))
+                    .on_hover_text("Dans « Documents\\Project-On playlists », avec ses images")
+                    .clicked()
+                {
+                    actions.push(PlaylistAction::Export);
+                }
+                ui.separator();
+                let files = exchange_files();
+                let title = if files.is_empty() {
+                    "Pour importer une playlist, déposez-la dans « Documents\\Project-On playlists »."
+                } else {
+                    "Importer une playlist"
+                };
+                ui.label(RichText::new(title).font(regular(11.5)).color(MUTED));
                 for file in files.into_iter().take(30) {
                     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     if ui.button(name).clicked() {
                         actions.push(PlaylistAction::Import(file));
-                        ui.close();
                     }
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let start = selection.first().copied().or_else(|| self.items.first().map(|i| i.id));
-                if widgets::button_at(
-                    ui,
-                    Size::Normal,
-                    Some(icons::Icon::Cast),
-                    "Projeter",
-                    Tone::Primary(LIVE),
-                    start.is_some(),
-                )
-                .on_hover_text("Projeter la playlist à partir du slide choisi")
-                .clicked()
+                let cast = Some(icons::Icon::Cast);
+                if widgets::button_at(ui, normal, cast, "Projeter", Tone::Primary(LIVE), start.is_some())
+                    .on_hover_text("Projeter la playlist à partir du slide choisi")
+                    .clicked()
                     && let Some(start) = start
                 {
                     actions.push(PlaylistAction::Take(start));
                 }
             });
         });
+    }
+
+    /// Ouvre la fenêtre d'un slide pour le modifier.
+    fn edit_item(&mut self, id: i64) {
+        if let Some(item) = self.items.iter().find(|i| i.id == id) {
+            self.dialog =
+                Some(Dialog::Item { id: Some(item.id), reference: item.reference.clone(), text: item.text.clone() });
+        }
     }
 
     fn move_selected(&mut self, delta: i32, actions: &mut Vec<PlaylistAction>) {
@@ -447,8 +440,7 @@ impl PlaylistView {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.folder_name()).font(semibold(16.0)).color(TEXT));
-            ui.label(RichText::new(format!("{} slides", self.items.len())).font(regular(12.0)).color(MUTED));
+            crate::rows::title(ui, &self.folder_name(), &crate::rows::count(self.items.len(), "slide"));
             if let Some(message) = &self.message {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(message).font(regular(11.5)).color(FAINT));
@@ -671,7 +663,7 @@ impl PlaylistView {
         let painter = ui.painter();
         icons::paint(
             painter,
-            Rect::from_center_size(pos2(rect.min.x + 20.0, rect.min.y + 18.0), vec2(16.0, 16.0)),
+            Rect::from_center_size(pos2(rect.min.x + 20.0, rect.center().y), vec2(16.0, 16.0)),
             kind.icon(),
             MUTED,
         );
@@ -681,17 +673,15 @@ impl PlaylistView {
         } else {
             kind.label().to_string()
         };
-        widgets::paint_text(
-            ui,
-            pos2(rect.min.x + 20.0, rect.min.y + 38.0),
-            Align2::CENTER_CENTER,
-            &label,
-            medium(8.5),
-            FAINT,
-            40.0,
-        );
-        let x = rect.min.x + 44.0;
-        let w = rect.width() - 54.0;
+        // La nature du slide à droite ; au survol, le bouton qui l'envoie au direct prend sa place.
+        let over = !live && self.drag.is_none() && ui.rect_contains_pointer(rect);
+        let right = if rect.width() < 300.0 { 0.0 } else { 74.0 };
+        if right > 0.0 && !over {
+            let at = pos2(rect.max.x - 10.0, rect.center().y);
+            widgets::paint_text(ui, at, Align2::RIGHT_CENTER, &label, regular(10.5), MUTED, right - 6.0);
+        }
+        let x = rect.min.x + 40.0;
+        let w = rect.width() - 50.0 - right;
         widgets::paint_text(
             ui,
             pos2(x, rect.min.y + 6.0),
@@ -718,7 +708,8 @@ impl PlaylistView {
             }
             self.drag = Some(self.selection());
         }
-        if r.double_clicked() {
+        let sent = over && crate::rows::send_button(ui, rect, item.id as usize, &item.reference).clicked();
+        if sent || r.double_clicked() {
             self.selected = vec![item.id];
             actions.push(PlaylistAction::Take(item.id));
         } else if r.clicked() {

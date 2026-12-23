@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use egui::{Color32, CornerRadius, RichText, Sense, Ui, pos2, vec2};
+use egui::{Color32, RichText, Ui, vec2};
 use po_web::{Access, Hub, PRESETS, ScreenInfo, ScreenState, Server};
 use serde_json::{Value, json};
 
@@ -141,7 +141,10 @@ impl Web {
     pub fn button(&mut self, ui: &mut Ui) {
         let screens = self.hub.screens();
         let (text, color) = self.summary(&screens);
-        let response = chip_button(ui, &text, color).on_hover_text("Les écrans Web : état, adresses, réseau local");
+        let detail = text.strip_prefix("Web · ").unwrap_or_default();
+        let on = self.server.is_none() || !screens.is_empty();
+        let response = widgets::output_chip(ui, "Web", detail, on, color, &text)
+            .on_hover_text("Les écrans Web : état, adresses, réseau local");
         egui::Popup::menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(430.0)
@@ -154,7 +157,7 @@ impl Web {
 
     fn panel(&mut self, ui: &mut Ui, screens: &[ScreenInfo]) {
         ui.set_width(430.0);
-        ui.label(RichText::new("ÉCRANS CONNECTÉS").font(semibold(10.5)).color(FAINT));
+        ui.label(RichText::new("Écrans connectés").font(semibold(12.5)).color(TEXT));
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).font(medium(12.0)).color(PGM));
         }
@@ -188,7 +191,7 @@ impl Web {
         }
         ui.add_space(8.0);
         ui.separator();
-        ui.label(RichText::new("ADRESSES SUR CE POSTE").font(semibold(10.5)).color(FAINT));
+        ui.label(RichText::new("Adresses sur ce poste").font(semibold(12.5)).color(TEXT));
         for (name, kind, _, about) in PRESETS {
             let Some(url) = self.local_url(&format!("/ecran/{name}")) else { break };
             ui.horizontal(|ui| {
@@ -297,30 +300,4 @@ impl Web {
             ui.add(egui::Image::new(texture).fit_to_exact_size(vec2(132.0, 132.0)));
         }
     }
-}
-
-/// Un bouton en forme d'étiquette colorée.
-fn chip_button(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(text.to_string(), semibold(10.5), color);
-    let size = vec2(g.size().x + 26.0, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let t = crate::widgets::hover_t(ui, &response, response.hovered());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), color.gamma_multiply(0.16 + 0.10 * t));
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(crate::theme::RADIUS),
-        egui::Stroke::new(1.0, color.gamma_multiply(0.35 + 0.25 * t)),
-        egui::StrokeKind::Inside,
-    );
-    let dot = pos2(rect.min.x + 10.0, rect.center().y);
-    painter.circle_filled(dot, 6.0, color.gamma_multiply(0.25));
-    painter.circle_filled(dot, 3.5, color);
-    painter.galley(pos2(rect.min.x + 18.0, rect.center().y - g.size().y / 2.0), g, color);
-    let label = text.to_string();
-    ui.ctx().accesskit_node_builder(response.id, |n| {
-        n.set_role(egui::accesskit::Role::Button);
-        n.set_label(label);
-    });
-    response
 }

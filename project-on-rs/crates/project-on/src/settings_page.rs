@@ -85,6 +85,12 @@ pub fn low_power(settings: &Settings) -> bool {
     settings.other.get(SECTION_3).and_then(|s| s.get("low_power")).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// L'échelle de l'interface (1 : la taille normale), pour une vue fatiguée ou un écran lointain.
+pub fn interface_scale(settings: &Settings) -> f32 {
+    let scale = settings.other.get(SECTION_3).and_then(|s| s.get("interface_scale")).and_then(Value::as_f64);
+    scale.unwrap_or(1.0).clamp(0.8, 1.6) as f32
+}
+
 /// Le style de l'identification de Branham choisi.
 pub fn identification_style(settings: &Settings) -> IdentificationStyle {
     match settings.other.get(SECTION_3).and_then(|s| s.get("identification")).and_then(Value::as_str) {
@@ -149,17 +155,17 @@ impl Tab {
 
     fn hint(self) -> &'static str {
         match self {
-            Tab::Projection => "Le texte, le fond, les transitions et l'écran de la salle",
-            Tab::Slides => "Le découpage des longs textes et des strophes",
+            Tab::Projection => "le texte, le fond, les transitions et l'écran de la salle",
+            Tab::Slides => "le découpage des longs textes et des strophes",
             Tab::Dressing => {
-                "Le style, la police, la taille, l'alignement et les couleurs des sous-titres (Web, NDI, HDMI)"
+                "le style, la police, la taille, l'alignement et les couleurs des sous-titres (Web, NDI, HDMI)"
             }
-            Tab::Church => "Le nom, le logo, le pasteur, les réseaux et les photos",
-            Tab::Outputs => "La couleur de clé, la taille et la position du texte",
-            Tab::Obs => "Changer de scène au direct et au masquage",
-            Tab::Shortcuts => "Les touches de la régie",
-            Tab::Maintenance => "Les sauvegardes, la restauration et le contrôle avant culte",
-            Tab::General => "Le mode PC modeste, la mise à jour, à propos",
+            Tab::Church => "le nom, le logo, le pasteur, les réseaux et les photos",
+            Tab::Outputs => "la couleur de clé, la taille et la position du texte",
+            Tab::Obs => "la scène suit le direct et le masquage",
+            Tab::Shortcuts => "les touches de la régie",
+            Tab::Maintenance => "les sauvegardes, la restauration et le contrôle avant culte",
+            Tab::General => "la taille de l'interface, le PC modeste, la mise à jour",
         }
     }
 
@@ -291,7 +297,7 @@ fn nav(ui: &mut Ui, tab: &mut Tab, labels: bool) {
                 rect.width() - 42.0,
             );
         }
-        let tip = if labels { t.hint().to_string() } else { format!("{} — {}", t.label(), t.hint()) };
+        let tip = format!("{} : {}", t.label(), t.hint());
         if r.on_hover_text(tip).clicked() {
             *tab = t;
         }
@@ -677,52 +683,40 @@ impl SettingsView {
 
         // L'en-tête : le titre, et l'enregistrement toujours à portée de main.
         let narrow = ui.available_width() < 640.0;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Réglages").font(bold(19.0)).color(TEXT));
-                ui.label(
-                    RichText::new(if cfg!(feature = "bascule") {
-                        "Ces réglages sont ceux de Project-On (les mêmes fichiers que la 2.x)."
-                    } else {
-                        "Ces réglages sont ceux de la bêta : la 2.8 garde les siens."
-                    })
-                    .font(regular(11.5))
-                    .color(FAINT),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // La rubrique ouverte et ce qu'on y règle.
+        let detail =
+            if narrow { self.tab.label().to_string() } else { format!("{} : {}", self.tab.label(), self.tab.hint()) };
+        page_header(ui, crate::app::Shell::INNER, "Réglages", &detail, |ui| {
+            if widgets::button_at(
+                ui,
+                widgets::Size::Normal,
+                Some(Icon::Check),
+                "Enregistrer",
+                Tone::Primary(ACCENT),
+                changed,
+            )
+            .clicked()
+            {
+                actions.push(SettingsAction::Save(Box::new(draft.clone())));
+            }
+            if changed {
                 if widgets::button_at(
                     ui,
                     widgets::Size::Normal,
-                    Some(Icon::Check),
-                    "Enregistrer",
-                    Tone::Primary(ACCENT),
-                    changed,
+                    None,
+                    if narrow { "Annuler" } else { "Annuler les changements" },
+                    Tone::Secondary,
+                    true,
                 )
                 .clicked()
                 {
-                    actions.push(SettingsAction::Save(Box::new(draft.clone())));
+                    *draft = current.clone();
                 }
-                if changed {
-                    if widgets::button_at(
-                        ui,
-                        widgets::Size::Normal,
-                        None,
-                        if narrow { "Annuler" } else { "Annuler les changements" },
-                        Tone::Secondary,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        *draft = current.clone();
-                    }
-                    if !narrow {
-                        widgets::status_pill(ui, "Non enregistré", WARN);
-                    }
+                if !narrow {
+                    widgets::status_pill(ui, "Non enregistré", WARN);
                 }
-            });
+            }
         });
-        ui.add_space(10.0);
 
         let height = ui.available_height();
         let nav_w = if narrow { NAV_ICONS } else { NAV_WIDTH };
@@ -1488,6 +1482,20 @@ fn shortcuts_tab(ui: &mut Ui, draft: &mut Settings) {
 
 /// Général : le mode PC modeste, la mise à jour, à propos.
 fn general_tab(ui: &mut Ui, draft: &mut Settings, update: &UpdateView, actions: &mut Vec<SettingsAction>) {
+    group(
+        ui,
+        "Taille de l'interface",
+        "La projection garde sa taille. Ctrl + et Ctrl − l'essaient aussitôt.",
+        |ui| {
+            let mut scale = (interface_scale(draft) * 100.0).round() as i32;
+            row(ui, "Textes et boutons", |ui| {
+                let sizes = [(90, "90 %"), (100, "Normale"), (110, "110 %"), (125, "125 %"), (150, "150 %")];
+                if widgets::segmented(ui, &mut scale, &sizes) {
+                    set_3(draft, "interface_scale", json!(f64::from(scale) / 100.0));
+                }
+            });
+        },
+    );
     group(ui, "Mode PC modeste", "Pour un ordinateur ancien : moins d'effets, la régie reste fluide.", |ui| {
         let mut modest = low_power(draft);
         row(ui, "Moins d'effets", |ui| {

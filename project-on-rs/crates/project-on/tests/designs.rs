@@ -80,7 +80,7 @@ fn a_room_design_is_tried_in_the_preview_then_applied_live() {
 
     h.get_by_label("Designs").click();
     h.run_ok();
-    h.get_by_label_contains("SOUS-TITRES EN DIRECT");
+    h.get_by_label_contains("Sous-titres en direct");
     // « Tout » : les designs de salle viennent en tête.
     h.get_by_label("Nuit profonde").click();
     h.run_ok();

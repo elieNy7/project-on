@@ -164,6 +164,8 @@ impl BibleManager {
         let removed = db.removed_bibles();
         let mut open = self.open;
         egui::Window::new("Gérer les Bibles")
+            .pivot(egui::Align2::CENTER_TOP)
+            .default_pos(crate::theme::dialog_pos(ctx))
             .open(&mut open)
             .collapsible(false)
             .default_width(620.0)
@@ -196,7 +198,8 @@ impl BibleManager {
             });
             ui.add_space(6.0);
         }
-        widgets::section(ui, "Installées");
+        ui.add_space(8.0);
+        widgets::heading(ui, "Installées", "");
         for b in installed {
             ui.horizontal(|ui| {
                 let title =
@@ -252,7 +255,8 @@ impl BibleManager {
         let bundled: Vec<(String, PathBuf)> =
             bundled_files().into_iter().filter(|(m, _)| !present.contains(m.as_str())).collect();
         if !bundled.is_empty() {
-            widgets::section(ui, "Fournies avec Project-On");
+            ui.add_space(8.0);
+            widgets::heading(ui, "Fournies avec Project-On", "");
             for (module, path) in bundled {
                 let entry = CATALOG.iter().find(|e| e.module() == module);
                 let name = entry.map_or(module.clone(), |e| e.name.to_string());
@@ -277,7 +281,8 @@ impl BibleManager {
             }
         }
 
-        widgets::section(ui, "Catalogue en ligne (domaine public)");
+        ui.add_space(8.0);
+        widgets::heading(ui, "Catalogue en ligne (domaine public)", "");
         ui.label(
             RichText::new(
                 "Téléchargées depuis le projet scrollmapper/bible_databases (GitHub) ; une connexion est nécessaire.",
@@ -300,7 +305,8 @@ impl BibleManager {
             });
         }
 
-        widgets::section(ui, "Importer un fichier");
+        ui.add_space(8.0);
+        widgets::heading(ui, "Importer un fichier", "");
         ui.label(
             RichText::new("Une Bible en XML (Zefania, Beblia) ou en JSON (scrollmapper, Project-On), éventuellement .gz : pour une version dont votre église détient les droits.")
                 .font(regular(11.5))

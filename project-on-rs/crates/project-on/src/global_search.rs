@@ -1,6 +1,6 @@
 //! La page **Recherche** (Ctrl+K, le champ « Rechercher partout » de la barre du haut), comme
 //! l'onglet Recherche de MEDITATION : une requête, cherchée dans les sources cochées (Bible,
-//! Prédications, Exposé et livres), les résultats groupés par source, les mots trouvés surlignés
+//! Prédications, Cantiques, Exposé et livres), les résultats groupés par source, les mots trouvés surlignés
 //! d'or. Un clic ouvre le passage dans sa bibliothèque et le prépare dans l'Aperçu ; un double-clic
 //! l'envoie au direct.
 //!
@@ -34,16 +34,18 @@ const DELAY: Duration = Duration::from_millis(300);
 pub enum Source {
     Bible,
     Sermons,
+    Hymns,
     Books,
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Source::Bible, Source::Sermons, Source::Books];
+    pub const ALL: [Source; 4] = [Source::Bible, Source::Sermons, Source::Hymns, Source::Books];
 
     pub fn label(self) -> &'static str {
         match self {
             Source::Bible => "Bible",
             Source::Sermons => "Prédications",
+            Source::Hymns => "Cantiques",
             Source::Books => "Exposé et livres",
         }
     }
@@ -54,12 +56,13 @@ impl Source {
 pub struct Filters {
     pub bible: bool,
     pub sermons: bool,
+    pub hymns: bool,
     pub books: bool,
 }
 
 impl Default for Filters {
     fn default() -> Self {
-        Filters { bible: true, sermons: true, books: true }
+        Filters { bible: true, sermons: true, hymns: true, books: true }
     }
 }
 
@@ -68,6 +71,7 @@ impl Filters {
         match source {
             Source::Bible => self.bible,
             Source::Sermons => self.sermons,
+            Source::Hymns => self.hymns,
             Source::Books => self.books,
         }
     }
@@ -76,6 +80,7 @@ impl Filters {
         match source {
             Source::Bible => self.bible = on,
             Source::Sermons => self.sermons = on,
+            Source::Hymns => self.hymns = on,
             Source::Books => self.books = on,
         }
     }
@@ -85,13 +90,20 @@ impl Filters {
     }
 }
 
+/// Où mène un résultat : un passage (Bible, prédication, ouvrage), ou une strophe d'un cantique.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Goto {
+    Passage(Target),
+    Hymn { id: i64, stanza: i64 },
+}
+
 /// Un résultat.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub source: Source,
     pub title: String,
     pub excerpt: String,
-    pub target: Target,
+    pub target: Goto,
 }
 
 /// Cherche `query` dans `source` ; `translation` : la Bible où chercher.
@@ -121,7 +133,7 @@ pub fn find(searcher: &mut Searcher, source: Source, query: &str, translation: O
                         _ => None,
                     };
                     let excerpt = excerpt.map_or(h.subtitle, |t| around(&t, &words, 240));
-                    Found { source, title: h.title, excerpt, target: h.target }
+                    Found { source, title: h.title, excerpt, target: Goto::Passage(h.target) }
                 })
                 .collect()
         }
@@ -151,9 +163,41 @@ pub fn find(searcher: &mut Searcher, source: Source, query: &str, translation: O
                         .collect::<Vec<_>>()
                         .join(" · "),
                     excerpt: around(&p.text, &words, 320),
-                    target: Target::Sermon { sermon_id: p.sermon_id, reference: Some(p.reference) },
+                    target: Goto::Passage(Target::Sermon { sermon_id: p.sermon_id, reference: Some(p.reference) }),
                 })
                 .collect()
+        }
+        Source::Hymns => {
+            let db = searcher.database();
+            let name = |number: Option<&str>, title: &str| match number.filter(|n| !n.is_empty()) {
+                Some(n) => format!("{n} · {title}"),
+                None => title.to_string(),
+            };
+            // Le titre ou le numéro d'abord, puis les paroles.
+            let mut out: Vec<Found> = db
+                .list_hymns(None, Some(CAP), Some(q))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|h| {
+                    let first = db.stanzas(h.id).ok().and_then(|s| s.into_iter().next());
+                    let (stanza, text) = first.map(|s| (s.stanza_no, s.text)).unwrap_or_default();
+                    Found {
+                        source,
+                        title: name(h.number.as_deref(), &h.title),
+                        excerpt: around(&po_text::strip_hymn_projection_label(&text), &words, 240),
+                        target: Goto::Hymn { id: h.id, stanza },
+                    }
+                })
+                .collect();
+            if text_search {
+                out.extend(db.search_stanzas(q, CAP).unwrap_or_default().into_iter().map(|s| Found {
+                    source,
+                    title: format!("{}, {}", name(s.hymn_number.as_deref(), &s.hymn_title), s.label.to_lowercase()),
+                    excerpt: around(&po_text::strip_hymn_projection_label(&s.text), &words, 240),
+                    target: Goto::Hymn { id: s.hymn_id, stanza: s.stanza_no },
+                }));
+            }
+            out
         }
         Source::Books => {
             if !text_search {
@@ -173,7 +217,7 @@ pub fn find(searcher: &mut Searcher, source: Source, query: &str, translation: O
                         source,
                         title: if title.is_empty() { p.reference.clone() } else { title },
                         excerpt: around(&p.text, &words, 240),
-                        target: Target::Book { chapter_id: p.sermon_id, raw_ref: p.raw_ref },
+                        target: Goto::Passage(Target::Book { chapter_id: p.sermon_id, raw_ref: p.raw_ref }),
                     });
                 }
             }
@@ -345,8 +389,7 @@ impl GlobalSearch {
     }
 
     /// La page ; rend le résultat ouvert et s'il va au direct (double-clic).
-    pub fn ui(&mut self, ui: &mut Ui) -> Option<(Target, bool)> {
-        widgets::section(ui, "Recherche");
+    pub fn ui(&mut self, ui: &mut Ui) -> Option<(Goto, bool)> {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for source in Source::ALL {
@@ -356,7 +399,7 @@ impl GlobalSearch {
         ui.add_space(6.0);
         let status = if self.query.trim().chars().count() < MIN_QUERY {
             "Tapez au moins deux lettres dans le champ du haut (Ctrl+K) : des mots, une « expression » \
-             entre guillemets ou une référence (Jean 3:16)."
+             entre guillemets, un cantique ou une référence (Jean 3:16)."
                 .to_string()
         } else if !self.filters.any() {
             "Cochez au moins une source.".to_string()
@@ -377,12 +420,13 @@ impl GlobalSearch {
         ui.label(egui::RichText::new(status).font(regular(11.5)).color(FAINT));
         ui.add_space(4.0);
         // Les lignes (en-têtes de source, résultats) : seules celles à l'écran sont dessinées.
-        let mut rows: Vec<(Option<usize>, Source, f32)> = Vec::with_capacity(self.results.len() + 3);
+        let wide = ui.available_width() >= WIDE;
+        let mut rows: Vec<(Option<usize>, Source, f32)> = Vec::with_capacity(self.results.len() + 4);
         for (i, r) in self.results.iter().enumerate() {
             if i == 0 || self.results[i - 1].source != r.source {
                 rows.push((None, r.source, HEADER));
             }
-            rows.push((Some(i), r.source, row_height(r)));
+            rows.push((Some(i), r.source, row_height(r, wide)));
         }
         let total: f32 = rows.iter().map(|l| l.2).sum();
         let mut opened = None;
@@ -403,10 +447,11 @@ impl GlobalSearch {
                             }
                             Some(i) => {
                                 let r = &self.results[i];
-                                let response = result_row(ui, rect, r, &self.words, self.selected == Some(i));
-                                if response.clicked() || response.double_clicked() {
+                                let (response, sent) =
+                                    result_row(ui, rect, i, r, &self.words, self.selected == Some(i), wide);
+                                if sent || response.clicked() || response.double_clicked() {
                                     self.selected = Some(i);
-                                    opened = Some((r.target.clone(), response.double_clicked()));
+                                    opened = Some((r.target.clone(), sent || response.double_clicked()));
                                 }
                             }
                         }
@@ -455,40 +500,59 @@ fn filter_pill(ui: &mut Ui, source: Source, filters: &mut Filters) {
 /// La hauteur d'un en-tête de source.
 const HEADER: f32 = 30.0;
 
-/// La hauteur d'une ligne : le titre, puis trois lignes d'extrait pour une prédication, deux pour
-/// les autres.
-fn row_height(r: &Found) -> f32 {
-    if r.source == Source::Sermons { 88.0 } else { 70.0 }
+/// À partir de cette largeur, la référence se met à gauche de l'extrait.
+const WIDE: f32 = 460.0;
+
+/// Les lignes d'extrait : trois pour une prédication, deux pour les autres.
+fn excerpt_lines(r: &Found) -> usize {
+    if r.source == Source::Sermons { 3 } else { 2 }
 }
 
-/// L'en-tête d'une source (« BIBLE · 12 »).
+/// La hauteur d'une ligne : l'extrait, et la référence au-dessus quand la page est étroite.
+fn row_height(r: &Found, wide: bool) -> f32 {
+    16.0 + 16.0 * excerpt_lines(r) as f32 + if wide { 0.0 } else { 18.0 }
+}
+
+/// L'en-tête d'une source (« Bible  12 »).
 fn header(ui: &Ui, rect: Rect, source: Source, n: usize) {
     widgets::paint_text(
         ui,
         pos2(rect.min.x + 4.0, rect.max.y - 11.0),
         Align2::LEFT_CENTER,
-        &format!("{} · {n}", source.label().to_uppercase()),
-        semibold(10.5),
+        &format!("{}  {n}", source.label()),
+        semibold(12.5),
         ACCENT,
         rect.width() - 8.0,
     );
 }
 
-/// Une ligne de résultat : le titre et l'extrait, les mots trouvés surlignés d'or.
-fn result_row(ui: &mut Ui, rect: Rect, r: &Found, words: &[String], selected: bool) -> egui::Response {
-    let line = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - 4.0));
+/// Une ligne de résultat : la référence et l'extrait, les mots trouvés surlignés d'or. Rend sa
+/// réponse, et `true` quand son bouton l'envoie au direct.
+fn result_row(
+    ui: &mut Ui,
+    rect: Rect,
+    index: usize,
+    r: &Found,
+    words: &[String],
+    selected: bool,
+    wide: bool,
+) -> (egui::Response, bool) {
+    let line = rect.shrink2(vec2(0.0, 1.0));
     let response = ui
         .scope_builder(egui::UiBuilder::new().max_rect(line), |ui| {
             widgets::list_row(ui, selected, line.height(), &r.title).1
         })
         .inner;
-    let w = line.width() - 22.0;
-    let x = line.min.x + 12.0;
-    widgets::paint_text(ui, pos2(x, line.min.y + 7.0), Align2::LEFT_TOP, &r.title, semibold(12.5), TEXT, w);
-    let lines = if r.source == Source::Sermons { 3 } else { 2 };
-    let g = ui.painter().layout_job(excerpt(&r.excerpt, words, w, lines, TEXT.gamma_multiply(0.85)));
-    ui.painter().galley(pos2(x, line.min.y + 27.0), g, MUTED);
-    response
+    let (x, y) = (line.min.x + 12.0, line.min.y + 7.0);
+    let title_w = if wide { (line.width() * 0.2).clamp(104.0, 150.0) } else { line.width() - 22.0 };
+    let title_lines = if wide { excerpt_lines(r) } else { 1 };
+    widgets::paint_wrapped(ui, pos2(x, y), &r.title, semibold(12.5), TEXT, title_w, title_lines);
+    let at = if wide { pos2(x + title_w + 14.0, y) } else { pos2(x, y + 18.0) };
+    let width = line.max.x - at.x - if wide { 54.0 } else { 10.0 };
+    let g = ui.painter().layout_job(excerpt(&r.excerpt, words, width, excerpt_lines(r), TEXT.gamma_multiply(0.85)));
+    ui.painter().galley(at, g, MUTED);
+    let sent = ui.rect_contains_pointer(line) && crate::rows::send_button(ui, line, index, &r.title).clicked();
+    (response, sent)
 }
 
 /// L'extrait mis en page : `lines` lignes au plus, les mots cherchés surlignés d'or.
@@ -502,8 +566,8 @@ fn excerpt(text: &str, words: &[String], width: f32, lines: usize, ink: egui::Co
         },
         ..Default::default()
     };
-    let normal = TextFormat::simple(regular(12.0), ink);
-    let strong = TextFormat { font_id: semibold(12.0), color: BG, background: ACCENT, ..Default::default() };
+    let normal = TextFormat::simple(regular(12.5), ink);
+    let strong = TextFormat { font_id: semibold(12.5), color: BG, background: ACCENT, ..Default::default() };
     let bytes: Vec<usize> = text.char_indices().map(|(b, _)| b).chain(std::iter::once(text.len())).collect();
     let mut at = 0;
     for (a, b) in occurrences(text, words) {

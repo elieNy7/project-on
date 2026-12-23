@@ -7,9 +7,10 @@ use po_design::SlideSource;
 use po_program::{Cue, PreparedStanza, hymn_entries, prepare_stanzas, program_title};
 
 use super::{
-    Action, ENTRY_ROW, ITEM_ROW, Marks, Origin, Prepared, choice_action, entry_menu, entry_row, item_row, scroll_offset,
+    Action, Columns, ITEM_ROW, Marks, Origin, Prepared, Side, choice_action, entry_menu, item_row, scroll_offset,
 };
 use crate::hymn_editor::{Draft, LANGUAGES, parse_stanzas, preview, toggle_chorus_at};
+use crate::rows::{self, Line, Look};
 use crate::search::{Request, SearchThread};
 use crate::theme::*;
 use crate::widgets::{self, Tone};
@@ -36,7 +37,10 @@ pub struct HymnsView {
     hits: Vec<HymnHit>,
     searching: bool,
     pub focus_search: bool,
+    /// Fenêtre étroite : la liste, ou ce qui y est ouvert.
+    side: Side,
     scroll_list: Option<usize>,
+    scroll_stanza: Option<usize>,
     /// Le cantique en cours d'édition, et la place du curseur dans ses paroles.
     pub editor: Option<Draft>,
     editor_cursor: usize,
@@ -73,6 +77,7 @@ impl HymnsView {
         let stanzas = db.stanzas(hymn.id).unwrap_or_default();
         self.stanzas = prepare_stanzas(&stanzas, hymn.number.as_deref().unwrap_or(""), &hymn.title);
         self.selected = Some(hymn);
+        self.side = Side::Content;
     }
 
     /// Le programme du cantique, à partir de la strophe `index` (refrain répété selon les réglages).
@@ -99,6 +104,20 @@ impl HymnsView {
         }
         self.editor = None;
         self.editor_error = None;
+    }
+
+    /// Ouvre un cantique (un résultat de recherche, un texte récent) et le prépare à partir de la
+    /// strophe `stanza` (son rang).
+    pub fn open(&mut self, db: &Database, id: i64, stanza: Option<usize>, repeat_chorus: bool) -> Option<Prepared> {
+        let hymn = db.hymn(id).ok().flatten()?;
+        self.query.clear();
+        self.in_lyrics = false;
+        self.refresh(db);
+        self.scroll_list = self.hymns.iter().position(|h| h.id == id);
+        self.load(db, hymn);
+        let index = stanza.unwrap_or(0).min(self.stanzas.len().saturating_sub(1));
+        self.scroll_stanza = Some(index);
+        self.prepare(index, repeat_chorus)
     }
 
     /// Après un import : la liste est relue.
@@ -149,21 +168,22 @@ impl HymnsView {
         self.editor_window(ui);
         self.delete_window(ui);
         let mut action = None;
-        let left = super::left_column(ui.available_width(), 0.38, 220.0, 340.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(left, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left);
-                if let Some(a) = self.list_column(ui, db, search, repeat_chorus) {
-                    action = Some(a);
-                }
-            });
-            ui.add_space(10.0);
-            ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                if let Some(a) = self.stanza_column(ui, marks, repeat_chorus) {
-                    action = Some(a);
-                }
-            });
+        if self.focus_search {
+            self.side = Side::List;
+        }
+        let shape = Columns { share: 0.38, min: 220.0, max: 340.0, single: 380.0, back: "Tous les cantiques" };
+        let back = super::columns(ui, shape, self.side, |ui, side| {
+            let asked = match side {
+                Side::List => self.list_column(ui, db, search, repeat_chorus),
+                Side::Content => self.stanza_column(ui, marks, repeat_chorus),
+            };
+            if asked.is_some() {
+                action = asked;
+            }
         });
+        if back {
+            self.side = Side::List;
+        }
         if std::mem::take(&mut self.edit_selected) {
             let id = self.selected_id();
             self.edit(db, id);
@@ -233,7 +253,7 @@ impl HymnsView {
                 }
             }
             let status =
-                if self.searching { "Recherche…".to_string() } else { format!("{} strophes", self.hits.len()) };
+                if self.searching { "Recherche…".to_string() } else { rows::count(self.hits.len(), "strophe") };
             ui.label(RichText::new(status).font(regular(11.5)).color(FAINT));
             ScrollArea::vertical().id_salt("paroles").auto_shrink([false, false]).show_rows(
                 ui,
@@ -255,7 +275,7 @@ impl HymnsView {
                 },
             );
         } else {
-            ui.label(RichText::new(format!("{} cantiques", self.hymns.len())).font(regular(11.5)).color(FAINT));
+            ui.label(RichText::new(rows::count(self.hymns.len(), "cantique")).font(regular(11.5)).color(FAINT));
             ui.add_space(4.0);
             let selected_id = self.selected.as_ref().map(|h| h.id);
             let mut area = ScrollArea::vertical().id_salt("liste-cantiques").auto_shrink([false, false]);
@@ -418,8 +438,13 @@ impl HymnsView {
         };
         let number = hymn.number.as_deref().unwrap_or("");
         let title = if number.is_empty() { hymn.title.clone() } else { format!("{number} · {}", hymn.title) };
+        let detail = rows::count(self.stanzas.len(), "strophe");
+        // Dans une colonne étroite, le titre passe au-dessus des boutons.
+        let narrow = ui.available_width() < super::NARROW_TITLE;
+        if narrow {
+            rows::title(ui, &title, &detail);
+        }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).font(semibold(16.0)).color(TEXT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, None, "Supprimer", Tone::Danger).clicked() {
                     self.confirm_delete = Some((hymn.id, hymn.title.clone()));
@@ -427,38 +452,63 @@ impl HymnsView {
                 if widgets::button(ui, None, "Modifier", Tone::Secondary).clicked() {
                     self.edit_selected = true;
                 }
+                if !narrow {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| rows::title(ui, &title, &detail));
+                }
             });
         });
-        ui.label(RichText::new(format!("{} strophes", self.stanzas.len())).font(regular(12.0)).color(MUTED));
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         let origin = Origin::Hymn(hymn.id);
         // Les marques portent sur les entrées du programme (refrain répété) : on les ramène aux strophes.
         let entries = hymn_entries(&self.stanzas, repeat_chorus);
         let mut clicked = None;
         let mut menu = None;
-        ScrollArea::vertical().id_salt(("strophes", hymn.id)).auto_shrink([false, false]).show_rows(
+        let goto = self.scroll_stanza.take();
+        // Le mot « Refrain » est le repère : il ne se répète pas en tête du texte.
+        let texts: Vec<String> =
+            self.stanzas.iter().map(|s| po_text::strip_hymn_projection_label(&s.text).trim().to_string()).collect();
+        // « Refrain » demande une colonne de repères plus large que les numéros.
+        let short = self
+            .stanzas
+            .iter()
+            .all(|s| rows::short_marker(super::sermons::marker_of(&s.reference)).chars().count() <= 3);
+        let margin = if short { Look::ENTRIES.margin } else { 58.0 };
+        let send = rows::show(
             ui,
-            ENTRY_ROW,
+            ("strophes", hymn.id),
+            Look::ENTRIES.margin(margin),
             self.stanzas.len(),
-            |ui, range| {
-                for i in range {
-                    let s = &self.stanzas[i];
-                    let marked = |m: &Option<(Origin, usize)>| {
-                        m.as_ref().is_some_and(|(o, e)| {
-                            *o == origin && entries.get(*e).is_some_and(|x| x.reference == s.reference)
-                        })
-                    };
-                    let r = entry_row(ui, &s.label, &s.text, marked(&marks.preview), marked(&marks.live));
-                    let entry = || po_program::Entry::new(s.reference.clone(), s.text.clone());
-                    if let Some(c) = entry_menu(&r, i, entry, "Ajouter tout le cantique", "") {
-                        menu = Some(c);
-                    }
-                    if r.clicked() || r.double_clicked() {
-                        clicked = Some((i, r));
-                    }
+            goto,
+            |i| Line {
+                marker: rows::short_marker(&self.stanzas[i].label).into(),
+                text: rows::flat(&texts[i]),
+                note: marks.note_text(&SlideSource::Hymn, &self.stanzas[i].reference, &self.stanzas[i].text).into(),
+                ..Line::default()
+            },
+            |i| {
+                let s = &self.stanzas[i];
+                let marked = |m: &Option<(Origin, usize)>| {
+                    m.as_ref().is_some_and(|(o, e)| {
+                        *o == origin && entries.get(*e).is_some_and(|x| x.reference == s.reference)
+                    })
+                };
+                let mark = super::mark(marked(&marks.preview), marked(&marks.live));
+                (format!("{} {}", s.label, s.text), mark)
+            },
+            |i, r| {
+                let s = &self.stanzas[i];
+                let entry = || po_program::Entry::new(s.reference.clone(), s.text.clone());
+                if let Some(c) = entry_menu(r, i, entry, "Ajouter tout le cantique", "") {
+                    menu = Some(c);
+                }
+                if r.clicked() || r.double_clicked() {
+                    clicked = Some((i, r.clone()));
                 }
             },
         );
+        if let Some(i) = send {
+            return self.prepare(i, repeat_chorus).map(Action::Take);
+        }
         if let Some(choice) = menu {
             let all =
                 || self.stanzas.iter().map(|s| po_program::Entry::new(s.reference.clone(), s.text.clone())).collect();

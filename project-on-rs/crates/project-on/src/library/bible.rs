@@ -5,13 +5,14 @@
 //! Une plage de versets prépare ces versets seuls : « Suivant » s'arrête au dernier. Une
 //! référence qui n'existe pas dans la traduction (« Jean 3:99 ») ne prépare rien et le dit.
 
-use egui::{Align, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{RichText, ScrollArea, Ui, vec2};
 use po_db::{Database, Translation, TranslationBook};
 use po_design::SlideSource;
 use po_program::{Cue, Entry, bible_entries, bible_title};
 use po_text::{fold, parse_reference_in};
 
-use super::{Action, ENTRY_ROW, Marks, Origin, Prepared, choice_action, entry_menu, entry_row, scroll_offset};
+use super::{Action, Columns, Marks, Origin, Prepared, Side, choice_action, entry_menu, scroll_offset};
+use crate::rows::{self, Line, Look};
 use crate::theme::*;
 use crate::widgets;
 
@@ -26,6 +27,8 @@ pub struct BibleView {
     entries: Vec<Entry>,
     pub query: String,
     pub focus_search: bool,
+    /// Fenêtre étroite : la liste, ou ce qui y est ouvert.
+    side: Side,
     scroll_book: Option<usize>,
     scroll_verse: Option<usize>,
     /// « Gérer les Bibles… » demandé.
@@ -100,6 +103,7 @@ impl BibleView {
         let verses = db.list_translation_verses(t, book, chapter).unwrap_or_default();
         self.entries = bible_entries(&verses, &self.book_name(), chapter);
         self.scroll_verse = Some(0);
+        self.side = Side::Content;
     }
 
     /// La langue de la traduction choisie (« fr », « en »…), pour ses abréviations.
@@ -215,10 +219,18 @@ impl BibleView {
     pub fn ui(&mut self, ui: &mut Ui, db: &Database, marks: &Marks) -> Option<Action> {
         self.ensure_loaded(db);
         let mut action = None;
-        let books_w = super::left_column(ui.available_width(), 0.28, 170.0, 200.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(books_w, ui.available_height()), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(books_w);
+        if self.focus_search {
+            self.side = Side::List;
+        }
+        let shape = Columns { share: 0.28, min: 170.0, max: 200.0, single: 430.0, back: "Tous les livres" };
+        let back = super::columns(ui, shape, self.side, |ui, side| match side {
+            Side::Content => {
+                if let Some(a) = self.chapter_column(ui, db, marks) {
+                    action = Some(a);
+                }
+            }
+            Side::List => {
+                let books_w = ui.available_width();
                 self.translation_picker(ui, db);
                 if ui
                     .add(
@@ -250,16 +262,40 @@ impl BibleView {
                 let filtered = shown.len() != self.books.len();
                 let mut chosen = None;
                 let mut area = ScrollArea::vertical().id_salt("livres-bible").auto_shrink([false, false]);
-                if let Some(row) = self.scroll_book.take()
-                    && !filtered
-                {
-                    area = area.vertical_scroll_offset(scroll_offset(ui, row, 32.0));
+                // Les deux Testaments ont leur titre quand la liste est entière.
+                let new = self.books.iter().position(|b| fold(&b.name).starts_with("matt")).filter(|n| *n > 0);
+                let mut rows: Vec<Result<usize, &str>> = shown.iter().map(|i| Ok(*i)).collect();
+                if let Some(new) = new.filter(|_| !filtered) {
+                    rows.insert(new, Err("Nouveau Testament"));
+                    rows.insert(0, Err("Ancien Testament"));
                 }
-                area.show_rows(ui, 32.0, shown.len(), |ui, range| {
-                    for i in range {
-                        let b = &self.books[shown[i]];
-                        let (rect, r) = widgets::list_row(ui, Some(b.id) == self.book, 30.0, &b.name);
-                        ui.add_space(2.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some(book) = self.scroll_book.take()
+                    && !filtered
+                    && let Some(row) = rows.iter().position(|r| *r == Ok(book))
+                {
+                    area = area.vertical_scroll_offset(scroll_offset(ui, row, BOOK_ROW));
+                }
+                area.show_rows(ui, BOOK_ROW, rows.len(), |ui, range| {
+                    for row in range {
+                        let i = match rows[row] {
+                            Ok(i) => i,
+                            Err(title) => {
+                                let (rect, _) = ui.allocate_exact_size(vec2(books_w, BOOK_ROW), egui::Sense::hover());
+                                widgets::paint_text(
+                                    ui,
+                                    egui::pos2(rect.min.x + 4.0, rect.max.y - 10.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    title,
+                                    semibold(11.5),
+                                    ACCENT,
+                                    rect.width() - 8.0,
+                                );
+                                continue;
+                            }
+                        };
+                        let b = &self.books[i];
+                        let (rect, r) = widgets::list_row(ui, Some(b.id) == self.book, BOOK_ROW, &b.name);
                         widgets::paint_text(
                             ui,
                             egui::pos2(rect.min.x + 12.0, rect.center().y),
@@ -277,14 +313,11 @@ impl BibleView {
                 if let Some(b) = chosen {
                     self.set_book(db, b);
                 }
-            });
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
-                if let Some(a) = self.chapter_column(ui, db, marks) {
-                    action = Some(a);
-                }
-            });
+            }
         });
+        if back {
+            self.side = Side::List;
+        }
         action
     }
 
@@ -337,31 +370,41 @@ impl BibleView {
             super::empty(ui, "Aucune Bible installée.");
             return action;
         };
-        ui.label(RichText::new(bible_title(&self.book_name(), chapter)).font(semibold(15.0)).color(TEXT));
-        ui.add_space(4.0);
+        let count = self.entries.len();
+        rows::title(ui, &bible_title(&self.book_name(), chapter), &rows::count(count, "verset"));
+        ui.add_space(6.0);
         let origin = Origin::Chapter { translation: t, book, chapter };
         let mut clicked = None;
         let mut menu = None;
-        let mut area = ScrollArea::vertical().id_salt(("versets", t, book, chapter)).auto_shrink([false, false]);
-        if let Some(row) = self.scroll_verse.take() {
-            area = area.vertical_scroll_offset(scroll_offset(ui, row, ENTRY_ROW));
-        }
-        area.show_rows(ui, ENTRY_ROW, self.entries.len(), |ui, range| {
-            for i in range {
-                let e = &self.entries[i];
-                let verse = e.reference.rsplit(':').next().unwrap_or("");
-                let (preview, live) = marks.of(&origin, i);
-                let r = entry_row(ui, verse, &e.text, preview, live);
-                if let Some(c) =
-                    entry_menu(&r, i, || e.clone(), "Ajouter tout le chapitre", "Ajouter une plage de versets…")
+        let goto = self.scroll_verse.take();
+        let verse = |i: usize| self.entries[i].reference.rsplit(':').next().unwrap_or("");
+        let send = rows::show(
+            ui,
+            ("versets", t, book, chapter),
+            Look::ENTRIES,
+            self.entries.len(),
+            goto,
+            |i| Line {
+                marker: verse(i).into(),
+                text: self.entries[i].text.as_str().into(),
+                note: marks.note(&SlideSource::Bible, &self.entries[i]).into(),
+                ..Line::default()
+            },
+            |i| (format!("{} {}", verse(i), self.entries[i].text), marks.mark(&origin, i)),
+            |i, r| {
+                let entry = || self.entries[i].clone();
+                if let Some(c) = entry_menu(r, i, entry, "Ajouter tout le chapitre", "Ajouter une plage de versets…")
                 {
                     menu = Some(c);
                 }
                 if r.clicked() || r.double_clicked() {
-                    clicked = Some((i, r));
+                    clicked = Some((i, r.clone()));
                 }
-            }
-        });
+            },
+        );
+        if let Some(i) = send {
+            return self.prepare(i).map(Action::Take);
+        }
         if let Some(choice) = menu {
             return choice_action(choice, |i| self.prepare(i), || self.entries.clone(), "bible");
         }
@@ -378,6 +421,9 @@ impl BibleView {
         action
     }
 }
+
+/// La hauteur d'un livre dans la liste.
+const BOOK_ROW: f32 = 29.0;
 
 /// La partie « livre » de ce qui est tapé, pliée : sans le chapitre ni le verset (« jean 3:16 »
 /// → « jean », « 1 jn 2 » → « 1 jn »).
