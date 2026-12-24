@@ -9,7 +9,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Align, Rgba, VerticalPosition};
+use crate::graphics::{Font, SubtitleLook, SubtitleStyle};
+use crate::{Align, Animation, AnimationKind, BandPosition, Direction, Rgba, VerticalPosition};
 
 /// Les réglages du plein cadre. Les tailles sont pour un écran de 1080 lignes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,7 +38,16 @@ pub struct FullFrame {
     pub reference_color: Rgba,
     /// Un nouveau slide entre en fondu.
     pub fade: bool,
+    /// L'espacement et le contour des lettres : seulement pour le modèle de sous-titres « Plein
+    /// écran transparent » ([`FullFrame::of_subtitles`]), qui les règle de son côté.
+    #[serde(skip)]
+    pub letter_spacing: f32,
+    #[serde(skip)]
+    pub outline: Option<(Rgba, f32)>,
 }
+
+/// L'entrée en fondu d'un nouveau slide plein cadre.
+pub const FADE: Animation = Animation { kind: AnimationKind::Fade, duration_ms: 350, direction: Direction::Up };
 
 /// La clé des réglages du plein cadre dans la section `refonte_3`.
 pub const KEY: &str = "plein_cadre";
@@ -67,11 +77,71 @@ impl Default for FullFrame {
             reference_size: 54.0,
             reference_color: Rgba::rgb(0xf2, 0xd7, 0x8f),
             fade: true,
+            letter_spacing: 0.0,
+            outline: None,
         }
     }
 }
 
 impl FullFrame {
+    /// Le modèle de sous-titres « Plein écran transparent », avec ces valeurs.
+    pub fn to_subtitles(&self) -> SubtitleStyle {
+        let mut font = Font::new(&self.family, self.weight, self.size, self.color);
+        font.uppercase = self.uppercase;
+        font.letter_spacing = self.letter_spacing;
+        font.line_height = self.line_height;
+        font.shadow = (self.shadow > 0.0).then_some((Rgba::new(0, 0, 0, 200), self.shadow));
+        font.outline = self.outline;
+        SubtitleStyle {
+            look: SubtitleLook::FullScreen,
+            font,
+            box_color: Rgba::TRANSPARENT,
+            position: match self.position {
+                VerticalPosition::Top => BandPosition::Top,
+                VerticalPosition::Center => BandPosition::Center,
+                VerticalPosition::Bottom => BandPosition::Bottom,
+            },
+            // Sans effet : le texte prend les lignes qu'il lui faut dans le cadre.
+            max_lines: 3,
+            width: 100.0 - 2.0 * self.margin_x,
+            margin: self.margin_y,
+            align: self.align,
+            reference_color: Some(self.reference_color),
+            reference_scale: self.reference_size / self.size,
+            accent: None,
+            show_reference: self.show_reference,
+            entrance: if self.fade { FADE } else { Animation { kind: AnimationKind::None, ..FADE } },
+        }
+    }
+
+    /// Le plein cadre d'un style de sous-titres plein écran (son entrée est à part).
+    pub fn of_subtitles(style: &SubtitleStyle) -> FullFrame {
+        FullFrame {
+            ndi: false,
+            family: style.font.family.clone(),
+            weight: style.font.weight,
+            size: style.font.size,
+            uppercase: style.font.uppercase,
+            color: style.font.color,
+            line_height: style.font.line_height,
+            align: style.align,
+            position: match style.position {
+                BandPosition::Top => VerticalPosition::Top,
+                BandPosition::Center => VerticalPosition::Center,
+                BandPosition::Bottom => VerticalPosition::Bottom,
+            },
+            margin_x: (100.0 - style.width) / 2.0,
+            margin_y: style.margin,
+            shadow: style.font.shadow.map_or(0.0, |(_, blur)| blur),
+            show_reference: style.show_reference,
+            reference_size: style.font.size * style.reference_scale,
+            reference_color: style.reference_color(),
+            fade: style.entrance.kind != AnimationKind::None,
+            letter_spacing: style.font.letter_spacing,
+            outline: style.font.outline,
+        }
+    }
+
     /// Les réglages lus de la section `refonte_3` ; illisibles ou absents : ceux d'origine.
     pub fn from_section(section: Option<&Value>) -> FullFrame {
         section
@@ -122,6 +192,17 @@ mod tests {
         }
         assert!(FullFrame::default().clears_golden_camera());
         assert!(!FullFrame { margin_x: 5.0, ..FullFrame::default() }.clears_golden_camera());
+    }
+
+    #[test]
+    fn the_full_screen_subtitles_have_the_same_values() {
+        let f = FullFrame { size: 100.0, margin_x: 10.0, outline: Some((Rgba::BLACK, 3.0)), ..FullFrame::default() };
+        let back = FullFrame::of_subtitles(&f.to_subtitles());
+        assert!((back.reference_size - f.reference_size).abs() < 0.01 && (back.margin_x - 10.0).abs() < 0.01);
+        assert_eq!(FullFrame { reference_size: f.reference_size, margin_x: 10.0, ..back }, f);
+        // À côté de la caméra du « Cadre doré », sans rien régler.
+        let model = SubtitleStyle::new(SubtitleLook::FullScreen);
+        assert!(FullFrame::of_subtitles(&model).clears_golden_camera());
     }
 
     #[test]

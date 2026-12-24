@@ -61,11 +61,27 @@ pub struct SubtitleTuning {
     pub show_reference: Option<bool>,
     /// La couleur de l'accent (filet, liseré, étiquette, seconde couleur du dégradé) ; `Some(None)` :
     /// sans accent.
+    #[serde(with = "accent")]
     pub accent: Option<Option<Rgba>>,
     /// L'entrée d'un nouveau slide : aucune, fondu ou glissement.
     pub entrance: Option<AnimationKind>,
     /// La durée de l'entrée, en millisecondes.
     pub entrance_ms: Option<u32>,
+}
+
+/// « Sans accent » s'enregistre comme une couleur transparente : en JSON, `Some(None)` et `None`
+/// donnent le même `null`, et l'accent retiré revenait à la lecture.
+mod accent {
+    use super::Rgba;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &Option<Option<Rgba>>, s: S) -> Result<S::Ok, S::Error> {
+        value.map(|color| color.unwrap_or(Rgba::TRANSPARENT)).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<Rgba>>, D::Error> {
+        Ok(Option::<Rgba>::deserialize(d)?.map(|color| (color.0[3] > 0).then_some(color)))
+    }
 }
 
 impl SubtitleTuning {
@@ -211,7 +227,8 @@ impl Tuning {
 
     /// Change le style des sous-titres réglés : la boîte, la couleur de la référence, le contour,
     /// l'ombre et l'accent du nouveau style ; la couleur du texte aussi entre un style à texte clair
-    /// et un style à texte foncé. La police, la taille, la place et le reste ne bougent pas.
+    /// et un style à texte foncé. La police, la taille, la place et le reste ne bougent pas, sauf
+    /// entre le plein écran et les autres : la taille et la place de l'un ne vont pas à l'autre.
     pub fn set_subtitle_look(&mut self, look: SubtitleLook) {
         if look == self.look {
             return;
@@ -220,6 +237,18 @@ impl Tuning {
         let fresh = Tuning::of_subtitles(&fresh_style);
         if self.look.dark_text() != look.dark_text() {
             self.color = fresh.color;
+        }
+        if self.look.full_screen() != look.full_screen() {
+            self.size = fresh.size;
+            self.second_size = fresh.second_size;
+            self.align = fresh.align;
+            self.position = fresh.position;
+            self.subtitle.max_lines = fresh.subtitle.max_lines;
+            self.subtitle.width = fresh.subtitle.width;
+            self.subtitle.margin = fresh.subtitle.margin;
+            self.subtitle.line_height = fresh.subtitle.line_height;
+            self.subtitle.entrance = fresh.subtitle.entrance;
+            self.subtitle.entrance_ms = fresh.subtitle.entrance_ms;
         }
         self.look = look;
         self.background = fresh.background;
@@ -312,7 +341,9 @@ impl Tuning {
         s.font.size = size(self.size);
         s.font.uppercase = self.uppercase;
         s.font.color = self.color;
-        s.reference_scale = (size(self.second_size) / s.font.size).clamp(0.3, 1.0);
+        // Plein écran, la référence garde sa taille même sous de très grandes lettres.
+        let least = if self.look.full_screen() { 0.08 } else { 0.3 };
+        s.reference_scale = (size(self.second_size) / s.font.size).clamp(least, 1.0);
         s.reference_color = Some(self.second_color);
         if let Some(color) = self.background {
             s.box_color = color;
@@ -474,6 +505,19 @@ mod tests {
         assert_eq!(s.reference_scale, 0.5);
         assert!(s.font.shadow.is_none(), "la bande n'a pas l'ombre du texte transparent");
 
+        // Le plein écran prend sa taille et sa place ; un autre style reprend les siennes.
+        t.set_subtitle_look(SubtitleLook::FullScreen);
+        let s = t.apply_subtitles(&SubtitleStyle::new(SubtitleLook::Transparent));
+        assert_eq!((s.font.family.as_str(), s.font.size, s.font.color), ("Montserrat", 120.0, red));
+        assert_eq!(
+            (s.look, s.position, s.width, s.margin),
+            (SubtitleLook::FullScreen, BandPosition::Center, 84.0, 8.0)
+        );
+        assert_eq!(s.entrance.kind, AnimationKind::Fade);
+        t.set_subtitle_look(SubtitleLook::Transparent);
+        let s = t.apply_subtitles(&SubtitleStyle::new(SubtitleLook::FullScreen));
+        assert_eq!((s.font.size, s.position, s.width), (48.0, BandPosition::Bottom, 80.0));
+
         // Le lower third : rangé à droite, en haut ; sans boîte.
         let style = builtin_lower_thirds().remove(1).3;
         let mut t = Tuning::of_lower_third(&style);
@@ -542,8 +586,16 @@ mod tests {
         assert!(!s.show_reference && s.accent == Some(Rgba::rgb(1, 2, 3)));
         assert_eq!((s.entrance.kind, s.entrance.duration_ms), (AnimationKind::Fade, 100), "fondu, glissement ou rien");
         // Ils passent par les réglages et reviennent tels quels.
-        let tunings = Tunings { subtitles: t.clone(), ..Tunings::default() };
-        let section = json!({ KEY: tunings.to_value() });
-        assert_eq!(Tunings::from_section(Some(&section)).subtitles, t);
+        let kept = |t: &Tuning| {
+            let tunings = Tunings { subtitles: t.clone(), ..Tunings::default() };
+            Tunings::from_section(Some(&json!({ KEY: tunings.to_value() }))).subtitles
+        };
+        assert_eq!(kept(&t), t);
+        // Sans accent (décoché), ou non réglé : ce n'est pas la même chose, et les deux se gardent.
+        t.subtitle.accent = Some(None);
+        assert_eq!(kept(&t), t);
+        assert_eq!(kept(&t).apply_subtitles(&SubtitleStyle::new(SubtitleLook::Transparent)).accent, None);
+        t.subtitle.accent = None;
+        assert_eq!(kept(&t), t);
     }
 }

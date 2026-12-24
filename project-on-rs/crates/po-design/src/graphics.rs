@@ -399,6 +399,9 @@ pub fn builtin_lower_thirds() -> Vec<(&'static str, &'static str, &'static str, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubtitleLook {
+    /// Tout le texte du slide, aussi grand que possible, au milieu d'une image transparente : pour
+    /// le panneau de texte d'une scène de Pgraphics (demande du 24 décembre 2026).
+    FullScreen,
     /// Le texte seul, avec une ombre.
     Transparent,
     /// Une bande semi-transparente derrière toutes les lignes.
@@ -439,7 +442,8 @@ pub enum SubtitleLook {
 }
 
 impl SubtitleLook {
-    pub const ALL: [SubtitleLook; 17] = [
+    pub const ALL: [SubtitleLook; 18] = [
+        SubtitleLook::FullScreen,
         SubtitleLook::Transparent,
         SubtitleLook::Translucent,
         SubtitleLook::Outline,
@@ -461,6 +465,7 @@ impl SubtitleLook {
 
     pub fn label(self) -> &'static str {
         match self {
+            SubtitleLook::FullScreen => "Plein écran transparent",
             SubtitleLook::Transparent => "Transparent",
             SubtitleLook::Translucent => "Semi-transparent",
             SubtitleLook::Outline => "Contour",
@@ -485,8 +490,18 @@ impl SubtitleLook {
     pub fn has_box(self) -> bool {
         !matches!(
             self,
-            SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon | SubtitleLook::Underline
+            SubtitleLook::FullScreen
+                | SubtitleLook::Transparent
+                | SubtitleLook::Outline
+                | SubtitleLook::Neon
+                | SubtitleLook::Underline
         )
+    }
+
+    /// Le texte occupe toute l'image, au lieu de quelques lignes au bord : sa taille et sa place ne
+    /// vont pas aux autres modèles, ni les leurs à celui-ci.
+    pub fn full_screen(self) -> bool {
+        self == SubtitleLook::FullScreen
     }
 
     /// Du texte foncé sur une boîte claire ou colorée : changer d'apparence vers ou depuis
@@ -553,9 +568,14 @@ pub struct SubtitleStyle {
 
 impl SubtitleStyle {
     pub fn new(look: SubtitleLook) -> Self {
+        if look.full_screen() {
+            return crate::full_frame::FullFrame::default().to_subtitles();
+        }
         let mut font = Font::new("Inter", 600, 48.0, WHITE);
         font.line_height = 1.25;
         match look {
+            // Rendu plus haut.
+            SubtitleLook::FullScreen => {}
             SubtitleLook::Transparent => font.shadow = Some((Rgba::new(0, 0, 0, 220), 10.0)),
             SubtitleLook::Outline => font.outline = Some((Rgba::BLACK, 3.0)),
             // Le dégradé laisse passer la vidéo en haut : une ombre douce aide les lettres.
@@ -633,9 +653,21 @@ impl SubtitleStyle {
     }
 
     /// Change d'apparence en reprenant l'ombre, le contour, la boîte, la référence et le filet
-    /// de la nouvelle (la police, la taille, la couleur du texte et la place restent).
+    /// de la nouvelle (la police, la taille, la couleur du texte et la place restent, sauf entre le
+    /// plein écran et les autres).
     pub fn set_look(&mut self, look: SubtitleLook) {
         let fresh = SubtitleStyle::new(look);
+        if self.look.full_screen() != look.full_screen() {
+            self.font.size = fresh.font.size;
+            self.font.line_height = fresh.font.line_height;
+            self.position = fresh.position;
+            self.align = fresh.align;
+            self.max_lines = fresh.max_lines;
+            self.width = fresh.width;
+            self.margin = fresh.margin;
+            self.reference_scale = fresh.reference_scale;
+            self.entrance = fresh.entrance;
+        }
         if self.look.dark_text() != look.dark_text() {
             self.font.color = fresh.font.color;
         }
@@ -654,6 +686,7 @@ pub fn builtin_subtitles() -> Vec<(&'static str, &'static str, SubtitleStyle)> {
         .into_iter()
         .map(|look| {
             let id = match look {
+                SubtitleLook::FullScreen => "st-plein-ecran",
                 SubtitleLook::Transparent => "st-transparent",
                 SubtitleLook::Translucent => "st-semi-transparent",
                 SubtitleLook::Outline => "st-contour",
@@ -743,6 +776,13 @@ mod tests {
         assert_eq!(style.font.color, INK);
         style.set_look(SubtitleLook::Glass);
         assert_eq!(style.font.color, WHITE);
+        // Vers le plein écran, la taille et la place suivent ; et reviennent en repartant.
+        style.font.family = "Lora".into();
+        style.set_look(SubtitleLook::FullScreen);
+        assert_eq!((style.font.size, style.position, style.width), (120.0, BandPosition::Center, 84.0));
+        assert_eq!(style.font.family, "Lora", "la police reste");
+        style.set_look(SubtitleLook::Transparent);
+        assert_eq!((style.font.size, style.position, style.width), (48.0, BandPosition::Bottom, 80.0));
         // Les modèles : un par apparence, aux identifiants uniques.
         let mut ids: Vec<_> = builtin_subtitles().iter().map(|(id, ..)| *id).collect();
         ids.sort_unstable();

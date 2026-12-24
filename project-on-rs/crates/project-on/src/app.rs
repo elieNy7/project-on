@@ -248,7 +248,7 @@ impl App {
         designs.families = crate::worker::fonts_from(&config.fonts_dir).families();
         let subtitles = po_design::graphics::builtin_subtitles()
             .into_iter()
-            .nth(1)
+            .find(|(.., style)| style.look == po_design::graphics::SubtitleLook::Translucent)
             .map(|(id, name, style)| Subtitles::new(id, name, style))
             .unwrap_or_else(|| {
                 Subtitles::new(
@@ -467,18 +467,74 @@ impl App {
     }
 
     /// Enregistre les réglages (Réglages → Enregistrer).
-    fn save_settings(&mut self, settings: Settings) {
+    fn save_settings(&mut self, settings: Settings) -> bool {
         if let Some(locations) = &self.locations
             && let Err(e) = settings.save(&locations.beta.settings())
         {
             self.status = format!("Réglages non enregistrés : {e}");
-            return;
+            return false;
         }
         self.apply_settings(settings);
         self.settings_view.draft = None;
         self.render(Target::Live);
         self.render(Target::Preview);
         self.status = "Réglages enregistrés".into();
+        true
+    }
+
+    /// Enregistre la page Réglages. Un autre modèle choisi dans Habillage devient le design des
+    /// sous-titres, comme s'il l'avait été dans la page Designs ; si aucune de ses valeurs n'a été
+    /// changée, rien n'est personnalisé.
+    fn save_settings_page(&mut self, mut settings: Settings) {
+        use crate::settings_page::{SECTION_3, set_3};
+        use po_design::tuning::{KEY, Tuning, Tunings};
+        let mut tunings = Tunings::from_section(settings.other.get(SECTION_3));
+        let look = tunings.subtitles.look;
+        let model = (tunings.subtitles.enabled && look != self.subtitles.style.look)
+            .then(|| po_design::graphics::builtin_subtitles().into_iter().find(|(.., style)| style.look == look))
+            .flatten();
+        if let Some((.., style)) = &model
+            && tunings.subtitles == Tuning::of_subtitles(style)
+        {
+            tunings.subtitles.enabled = false;
+            set_3(&mut settings, KEY, tunings.to_value());
+        }
+        if self.save_settings(settings)
+            && let Some((id, name, style)) = model
+        {
+            self.subtitles.id = id.into();
+            self.subtitles.name = name.into();
+            self.subtitles.style = style;
+            self.subtitles.cut_for = None;
+            self.save_choices();
+        }
+    }
+
+    /// Un modèle choisi dans Designs alors que l'habillage est personnalisé : son apparence
+    /// s'applique (sinon celle des réglages la cacherait) ; la police et les couleurs réglées
+    /// restent. Un brouillon de la page Réglages suit aussi, sans être enregistré à sa place.
+    fn follow_chosen_look(&mut self) {
+        use crate::settings_page::{SECTION_3, set_3};
+        use po_design::tuning::{KEY, Tunings};
+        let look = self.subtitles.style.look;
+        let follow = |settings: &mut Settings| {
+            let mut tunings = Tunings::from_section(settings.other.get(SECTION_3));
+            if !tunings.subtitles.enabled || tunings.subtitles.look == look {
+                return false;
+            }
+            tunings.subtitles.set_subtitle_look(look);
+            set_3(settings, KEY, tunings.to_value());
+            true
+        };
+        let draft = self.settings_view.draft.take().map(|mut draft| {
+            follow(&mut draft);
+            draft
+        });
+        let mut settings = self.settings.clone();
+        if follow(&mut settings) {
+            self.save_settings(settings);
+        }
+        self.settings_view.draft = draft;
     }
 
     /// Sauvegarde la base et les réglages maintenant.
@@ -2371,6 +2427,7 @@ impl App {
                     self.subtitles.style = style;
                     // Un autre style : le découpage est à refaire.
                     self.subtitles.cut_for = None;
+                    self.follow_chosen_look();
                     self.status = format!("Sous-titres : « {} »", design.name);
                     self.save_choices();
                 }
@@ -2630,7 +2687,7 @@ impl App {
             let current = self.settings.clone();
             for action in self.settings_view.ui(ui, &current) {
                 match action {
-                    crate::settings_page::SettingsAction::Save(settings) => self.save_settings(*settings),
+                    crate::settings_page::SettingsAction::Save(settings) => self.save_settings_page(*settings),
                     crate::settings_page::SettingsAction::Backup => self.backup_now(),
                     crate::settings_page::SettingsAction::Preflight => {
                         self.settings_view.checks = self.preflight();

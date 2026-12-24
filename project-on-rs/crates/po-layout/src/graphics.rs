@@ -2,14 +2,17 @@
 //! **sous-titres** (`po_design::graphics`). Leur entrée et leur sortie (fondu, glissement,
 //! révélation, mot à mot) sont des images comme les autres : [`graphic_frame`].
 
+use po_design::full_frame::FullFrame;
 use po_design::graphics::{
     Accent, Entrance, Fill, Font, LowerThirdStyle, LowerThirdText, Motion, Side, SubtitleLook, SubtitleStyle,
 };
-use po_design::{Align, BandPosition, Direction, Rgba};
+use po_design::{Align, BandPosition, Direction, Rgba, SlideSource};
 
 use crate::display::{Anchor as TextAnchor, Group, Item, Stop, TextLine, TextOutline, TextShadow};
 use crate::fit::{FontSpec, balanced_lines};
 use crate::fonts::Fonts;
+use crate::full_frame::layout_full_frame;
+use crate::room::Slide;
 
 /// Un habillage mis en page : la boîte (fond, filet) et les lignes de texte, avec la fin de
 /// chaque mot (pour l'entrée mot à mot).
@@ -44,7 +47,28 @@ fn transform(text: &str, font: &Font) -> String {
     if font.uppercase { text.to_uppercase() } else { text.to_string() }
 }
 
-/// Une ligne posée, avec les fins de ses mots (abscisses absolues, du bord de départ).
+/// La fin de chaque mot d'une ligne posée (abscisses absolues, du bord de départ).
+fn word_ends(fonts: &mut Fonts, line: &TextLine) -> Vec<f32> {
+    let left = match line.anchor {
+        TextAnchor::Start => line.x,
+        TextAnchor::Middle => line.x - line.width / 2.0,
+        TextAnchor::End => line.x - line.width,
+    };
+    // La largeur du début de la ligne jusqu'au mot.
+    let mut ends = Vec::new();
+    let mut offset = 0;
+    for word in line.text.split(' ') {
+        offset += word.len();
+        if !word.is_empty() {
+            let before = &line.text[..offset];
+            ends.push(left + fonts.qt_advance(before, &line.family, line.weight, line.size, line.letter_spacing));
+        }
+        offset += 1;
+    }
+    ends
+}
+
+/// Une ligne posée, avec les fins de ses mots.
 #[allow(clippy::too_many_arguments)]
 fn line(
     fonts: &mut Fonts,
@@ -59,41 +83,25 @@ fn line(
     k: f32,
 ) -> (TextLine, Vec<f32>) {
     let width = fonts.qt_advance(text, family, font.weight, size, spacing);
-    let left = match anchor {
-        TextAnchor::Start => x,
-        TextAnchor::Middle => x - width / 2.0,
-        TextAnchor::End => x - width,
-    };
-    // La fin de chaque mot : la largeur du début de la ligne jusqu'à lui.
-    let mut ends = Vec::new();
-    let mut offset = 0;
-    for word in text.split(' ') {
-        offset += word.len();
-        if !word.is_empty() {
-            ends.push(left + fonts.qt_advance(&text[..offset], family, font.weight, size, spacing));
-        }
-        offset += 1;
-    }
     let shadow = font.shadow.map(|(color, blur)| TextShadow { color, blur: blur * k, dx: 0.0, dy: (2.0 * k).round() });
     let outline = font.outline.map(|(color, width)| TextOutline { color, width: (width * k).max(1.0) });
-    (
-        TextLine {
-            text: text.to_string(),
-            x,
-            baseline,
-            anchor,
-            size,
-            family: family.to_string(),
-            weight: font.weight,
-            color: font.color,
-            width,
-            letter_spacing: spacing,
-            advance_scale: 1.0,
-            shadow,
-            outline,
-        },
-        ends,
-    )
+    let line = TextLine {
+        text: text.to_string(),
+        x,
+        baseline,
+        anchor,
+        size,
+        family: family.to_string(),
+        weight: font.weight,
+        color: font.color,
+        width,
+        letter_spacing: spacing,
+        advance_scale: 1.0,
+        shadow,
+        outline,
+    };
+    let ends = word_ends(fonts, &line);
+    (line, ends)
 }
 
 fn fill_items(fill: Fill, rect: [f32; 4], radius: f32) -> Vec<Item> {
@@ -230,6 +238,10 @@ pub fn subtitle_chunks(_fonts: &mut Fonts, text: &str, style: &SubtitleStyle) ->
     if text.is_empty() {
         return Vec::new();
     }
+    // Plein écran, les vers d'un cantique gardent leurs lignes, comme en salle.
+    if style.look.full_screen() {
+        return vec![transform(text, &style.font)];
+    }
     vec![po_text::words(&transform(text, &style.font)).join(" ")]
 }
 
@@ -249,7 +261,7 @@ fn subtitle_pad(look: SubtitleLook, size: f32) -> (f32, f32) {
         SubtitleLook::FadedBand => (0.0, 0.42 * size),
         // Le souligné : de la place sous le texte pour son trait.
         SubtitleLook::Underline => (0.0, 0.3 * size),
-        SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => (0.0, 0.0),
+        SubtitleLook::FullScreen | SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => (0.0, 0.0),
     }
 }
 
@@ -314,6 +326,14 @@ pub fn layout_subtitle_with_reference(
     let mut graphic = Graphic { width, height, ..Graphic::default() };
     let text = transform(po_text::py::strip(text), &style.font);
     if text.is_empty() {
+        return graphic;
+    }
+    if style.look.full_screen() {
+        // La mise en page du plein cadre : tout l'écran, à la plus grande taille qui tient.
+        let slide = Slide::new(text, reference, SlideSource::Custom);
+        let list = layout_full_frame(fonts, &slide, &FullFrame::of_subtitles(style), width, height);
+        graphic.rect = list.stage;
+        graphic.lines = list.text_lines().map(|l| (l.clone(), word_ends(fonts, l))).collect();
         return graphic;
     }
     // La référence, sauf si le style la cache.
@@ -603,7 +623,7 @@ pub fn layout_subtitle_with_reference(
                 graphic.backing.push(Item::Rect { x, y, w: text_widest, h: t, radius: t / 2.0, color });
             }
         }
-        SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => {}
+        SubtitleLook::FullScreen | SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => {}
     }
     // Le filet court entre le texte et la référence, aligné comme eux.
     if let Some(color) = style.accent.filter(|_| subtitle_rule(style) && !reference.is_empty()) {
@@ -889,18 +909,40 @@ mod tests {
     fn boxes_follow_the_look() {
         let mut fonts = fonts();
         let text = "Que ton règne vienne, que ta volonté soit faite sur la terre comme au ciel.";
-        let looks = builtin_subtitles();
-        let mut count = |i: usize| layout_subtitle(&mut fonts, text, &looks[i].2, 1920.0, 1080.0);
-        let transparent = count(0);
+        let mut lay = |look: SubtitleLook| layout_subtitle(&mut fonts, text, &SubtitleStyle::new(look), 1920.0, 1080.0);
+        let transparent = lay(SubtitleLook::Transparent);
         assert!(transparent.backing.is_empty() && transparent.lines[0].0.shadow.is_some());
-        assert_eq!(count(1).backing.len(), 1, "une bande");
-        let outline = count(2);
+        assert_eq!(lay(SubtitleLook::Translucent).backing.len(), 1, "une bande");
+        let outline = lay(SubtitleLook::Outline);
         assert!(outline.backing.is_empty() && outline.lines[0].0.outline.is_some());
-        let per_line = count(3);
+        let per_line = lay(SubtitleLook::BoxPerLine);
         assert_eq!(per_line.backing.len(), per_line.lines.len(), "une boîte par ligne");
-        let bar = count(4);
+        let bar = lay(SubtitleLook::Bar);
         assert_eq!(bar.backing.len(), 2, "la bande et son filet");
         assert_eq!((bar.rect[0], bar.rect[2]), (0.0, 1920.0), "toute la largeur");
+    }
+
+    #[test]
+    fn the_full_screen_model_fills_a_transparent_image_and_keeps_the_verses() {
+        let mut fonts = fonts();
+        let style = SubtitleStyle::new(SubtitleLook::FullScreen);
+        let hymn = "Quel ami fidèle et tendre\nNous avons en Jésus-Christ\nToujours prêt à nous entendre";
+        let chunk = subtitle_chunks(&mut fonts, hymn, &style).remove(0);
+        assert_eq!(chunk, hymn, "les vers restent");
+        let g = layout_subtitle_with_reference(&mut fonts, &chunk, "Cantique 12", &style, 1920.0, 1080.0);
+        assert!(g.backing.is_empty(), "le texte seul, rien derrière");
+        let shown: Vec<_> = g.lines.iter().map(|(l, _)| l.text.as_str()).collect();
+        assert_eq!(shown, [hymn.lines().collect::<Vec<_>>(), vec!["Cantique 12"]].concat());
+        let [_, y, _, h] = g.rect;
+        assert!((y + h / 2.0 - 540.0).abs() < 1.0, "au milieu : {:?}", g.rect);
+        let usual = layout_subtitle(&mut fonts, hymn, &SubtitleStyle::new(SubtitleLook::Transparent), 1920.0, 1080.0);
+        assert!(g.lines[0].0.size > 1.8 * usual.lines[0].0.size, "bien plus grand que des sous-titres");
+        // Le contour et l'espacement réglés s'appliquent aussi.
+        let mut drawn = style.clone();
+        drawn.font.outline = Some((Rgba::BLACK, 4.0));
+        drawn.font.letter_spacing = 3.0;
+        let line = &layout_subtitle(&mut fonts, "Amen", &drawn, 1920.0, 1080.0).lines[0].0;
+        assert!(line.outline.is_some() && line.letter_spacing == 3.0);
     }
 
     #[test]
@@ -999,7 +1041,10 @@ mod tests {
                 assert!(x >= -0.5 && x + w <= 1920.5, "{look:?} hors écran : {:?}", g.rect);
             }
             assert!(left.lines[0].0.x < 1920.0 * 0.25 && right.lines[0].0.x > 1920.0 * 0.75, "{look:?}");
-            if !matches!(look, SubtitleLook::Bar | SubtitleLook::Cinema | SubtitleLook::FadedBand) {
+            if !matches!(
+                look,
+                SubtitleLook::Bar | SubtitleLook::Cinema | SubtitleLook::FadedBand | SubtitleLook::FullScreen
+            ) {
                 assert!(left.rect[0] < center.rect[0] && center.rect[0] < right.rect[0], "{look:?}");
             }
             assert_eq!(center.lines[1].0.color, SubtitleStyle::new(look).reference_color(), "{look:?}");

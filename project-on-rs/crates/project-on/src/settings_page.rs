@@ -103,7 +103,7 @@ pub fn identification_style(settings: &Settings) -> IdentificationStyle {
     }
 }
 
-fn set_3(settings: &mut Settings, key: &str, value: Value) {
+pub(crate) fn set_3(settings: &mut Settings, key: &str, value: Value) {
     let section = settings.other.entry(SECTION_3.to_string()).or_insert_with(|| Value::Object(Map::new()));
     if !section.is_object() {
         *section = Value::Object(Map::new());
@@ -1170,8 +1170,8 @@ fn dressing_tab(
     let before = full.clone();
     group(
         ui,
-        "Plein cadre",
-        "Tout le texte du slide, en grand, sur fond transparent : pour le panneau de texte d'une scène, comme le « Cadre doré » de Pgraphics. Les sous-titres ne changent pas.",
+        "Plein cadre à part",
+        "Seulement pour montrer deux choses à la fois : des sous-titres sur une sortie, et le texte en grand sur une autre. Sinon, choisissez plus haut le modèle « Plein écran transparent ».",
         |ui| full_frame_ui(ui, &mut full, families, previews.get(PREVIEW_FULL)),
     );
     if full != before {
@@ -1279,16 +1279,44 @@ fn tuning_ui(
     preview: Option<&egui::TextureHandle>,
 ) {
     let id = |what: &str| format!("habillage-sous-titres-{what}");
-    let name = &base.subtitles.0;
+    let (name, chosen) = &base.subtitles;
+    // Le modèle se choisit directement, sans cocher « Personnaliser » d'abord ; un autre que celui
+    // de la page Designs le remplace à l'enregistrement.
+    let shown = if tuning.enabled { tuning.look } else { chosen.look };
+    let (name, design) =
+        if shown == chosen.look { (name.as_str(), chosen.clone()) } else { (shown.label(), SubtitleStyle::new(shown)) };
     preview_image(ui, preview, 480.0);
     ui.add_space(4.0);
-    ui.add(
-        egui::Label::new(
-            RichText::new(format!("Design choisi : « {name} » (page Designs)")).font(regular(11.5)).color(MUTED),
-        )
-        .wrap(),
-    );
+    let note = if shown == chosen.look {
+        format!("Design choisi : « {name} » (page Designs)")
+    } else {
+        format!("« {name} » remplacera « {} » à l'enregistrement", base.subtitles.0)
+    };
+    ui.add(egui::Label::new(RichText::new(note).font(regular(11.5)).color(MUTED)).wrap());
     ui.add_space(8.0);
+    row(ui, "Modèle", |ui| {
+        let list = egui::ComboBox::from_id_salt(id("style")).selected_text(shown.label()).width(220.0);
+        let r = list.height(420.0).show_ui(ui, |ui| {
+            for look in SubtitleLook::ALL {
+                if ui.selectable_label(shown == look, look.label()).clicked() && shown != look {
+                    if !tuning.enabled || *tuning == Tuning::of_subtitles(&design) {
+                        // Rien de personnalisé : le modèle tel quel, comme dans la page Designs.
+                        *tuning = Tuning::of_subtitles(&SubtitleStyle::new(look));
+                    } else {
+                        // La boîte, la référence, le contour, l'ombre et l'accent du nouveau modèle ;
+                        // la police reste, la taille et la place aussi (sauf plein écran).
+                        tuning.set_subtitle_look(look);
+                    }
+                }
+            }
+        });
+        ui.ctx().accesskit_node_builder(r.response.id, |n| n.set_label("Modèle des sous-titres".to_string()));
+    });
+    if shown.full_screen() {
+        let note = "Tout le texte du slide, en grand, sur fond transparent, sur toutes les sorties. Dans Pgraphics, posez sur le panneau de texte la source NDI « Project-On Diffusion » ou la page Web /ecran/sous-titres.";
+        ui.add(egui::Label::new(RichText::new(note).font(regular(11.5)).color(MUTED)).wrap());
+        ui.add_space(6.0);
+    }
     row(ui, "Personnaliser", |ui| {
         let mut on = tuning.enabled;
         let r = ui.checkbox(&mut on, "Remplacer sa police, sa taille, sa place et ses couleurs");
@@ -1296,32 +1324,20 @@ fn tuning_ui(
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(label));
         if r.changed() {
             // On part du design : rien ne bouge tant qu'on ne change pas une valeur.
-            *tuning =
-                if on { Tuning::of_subtitles(&base.subtitles.1) } else { Tuning { enabled: false, ..tuning.clone() } };
+            *tuning = if on { Tuning::of_subtitles(&design) } else { Tuning { enabled: false, ..tuning.clone() } };
         }
     });
-    let mut t = if tuning.enabled { tuning.clone() } else { Tuning::of_subtitles(&base.subtitles.1) };
+    let mut t = if tuning.enabled { tuning.clone() } else { Tuning::of_subtitles(&design) };
     ui.add_enabled_ui(tuning.enabled, |ui| {
-        {
-            row(ui, "Style", |ui| {
-                egui::ComboBox::from_id_salt(id("style")).selected_text(t.look.label()).width(220.0).show_ui(
-                    ui,
-                    |ui| {
-                        for look in SubtitleLook::ALL {
-                            if ui.selectable_label(t.look == look, look.label()).clicked() {
-                                // La boîte, la référence, le contour, l'ombre et l'accent du nouveau
-                                // style ; la police, la taille et la place restent.
-                                t.set_subtitle_look(look);
-                            }
-                        }
-                    },
-                );
-            });
-        }
         row(ui, "Police", |ui| family_choice(ui, &id("police"), &mut t.family, families, None));
         row(ui, "Graisse", |ui| weight_choice(ui, &id("graisse"), &mut t.weight));
-        let range = 20.0..=120.0;
-        row(ui, "Taille du texte (px en 1080p)", |ui| {
+        let full = t.look.full_screen();
+        let (label, range) = if full {
+            ("Taille la plus grande (px en 1080p)", 40.0..=240.0)
+        } else {
+            ("Taille du texte (px en 1080p)", 20.0..=120.0)
+        };
+        row(ui, label, |ui| {
             ui.add(egui::Slider::new(&mut t.size, range).integer());
         });
         row(ui, "Capitales", |ui| {
@@ -1332,7 +1348,8 @@ fn tuning_ui(
         });
         let second = "de la référence";
         row(ui, &format!("Taille {second}"), |ui| {
-            ui.add(egui::Slider::new(&mut t.second_size, 10.0..=90.0).integer());
+            let range = if full { 20.0..=120.0 } else { 10.0..=90.0 };
+            ui.add(egui::Slider::new(&mut t.second_size, range).integer());
         });
         row(ui, &format!("Couleur {second}"), |ui| {
             rgba_alpha_edit(ui, &mut t.second_color);
@@ -1363,7 +1380,7 @@ fn tuning_ui(
                 ],
             );
         });
-        fine_subtitle_settings(ui, &mut t, &base.subtitles.1);
+        fine_subtitle_settings(ui, &mut t, &design);
     });
     if tuning.enabled {
         if t != *tuning {
@@ -1371,10 +1388,10 @@ fn tuning_ui(
         }
         ui.add_space(4.0);
         if widgets::button_at(ui, widgets::Size::Small, None, "Reprendre les valeurs du design", Tone::Secondary, true)
-            .on_hover_text(format!("Les valeurs de « {name} », le design choisi dans la page Designs"))
+            .on_hover_text(format!("Les valeurs d'origine de « {name} »"))
             .clicked()
         {
-            *tuning = Tuning::of_subtitles(&base.subtitles.1);
+            *tuning = Tuning::of_subtitles(&design);
         }
     } else {
         ui.label(
@@ -1389,28 +1406,34 @@ fn tuning_ui(
 /// entrée). Chaque valeur part de celle du design (`design`) tant qu'elle n'est pas réglée.
 fn fine_subtitle_settings(ui: &mut Ui, t: &mut Tuning, design: &SubtitleStyle) {
     use po_design::AnimationKind;
+    let full = t.look.full_screen();
     let f = &mut t.subtitle;
     let from = po_design::tuning::SubtitleTuning::of(design);
     ui.add_space(6.0);
     ui.label(RichText::new("PLACE ET LIGNES").font(semibold(10.5)).color(FAINT));
     row(ui, "Largeur utile (% de l'écran)", |ui| {
         let mut v = f.width.or(from.width).unwrap_or(80.0);
-        if ui.add(egui::Slider::new(&mut v, 30.0..=100.0).integer()).changed() {
+        // Plein écran : les bornes du cadre (2 à 25 % de marge de chaque côté).
+        let range = if full { 50.0..=96.0 } else { 30.0..=100.0 };
+        if ui.add(egui::Slider::new(&mut v, range).integer()).changed() {
             f.width = Some(v);
         }
     });
     row(ui, "Marge du bord (% de la hauteur)", |ui| {
         let mut v = f.margin.or(from.margin).unwrap_or(7.0);
-        if ui.add(egui::Slider::new(&mut v, 0.0..=25.0).step_by(0.5)).changed() {
+        let range = if full { 2.0..=25.0 } else { 0.0..=25.0 };
+        if ui.add(egui::Slider::new(&mut v, range).step_by(0.5)).changed() {
             f.margin = Some(v);
         }
     });
-    row(ui, "Lignes à pleine taille", |ui| {
-        let mut v = f.max_lines.or(from.max_lines).unwrap_or(2);
-        if ui.add(egui::Slider::new(&mut v, 1..=3)).changed() {
-            f.max_lines = Some(v);
-        }
-    });
+    if !full {
+        row(ui, "Lignes à pleine taille", |ui| {
+            let mut v = f.max_lines.or(from.max_lines).unwrap_or(2);
+            if ui.add(egui::Slider::new(&mut v, 1..=3)).changed() {
+                f.max_lines = Some(v);
+            }
+        });
+    }
     row(ui, "Interligne", |ui| {
         let mut v = f.line_height.or(from.line_height).unwrap_or(1.25);
         if ui.add(egui::Slider::new(&mut v, 1.0..=2.0).step_by(0.05)).changed() {
@@ -1443,18 +1466,20 @@ fn fine_subtitle_settings(ui: &mut Ui, t: &mut Tuning, design: &SubtitleStyle) {
             f.show_reference = Some(v);
         }
     });
-    row(ui, "Accent (filet, liseré, étiquette)", |ui| {
-        let current = f.accent.or(from.accent).flatten();
-        let mut on = current.is_some();
-        if ui.checkbox(&mut on, "").changed() {
-            f.accent = Some(on.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e)));
-        }
-        if let Some(mut color) = current
-            && rgba_alpha_edit(ui, &mut color)
-        {
-            f.accent = Some(Some(color));
-        }
-    });
+    if !full {
+        row(ui, "Accent (filet, liseré, étiquette)", |ui| {
+            let current = f.accent.or(from.accent).flatten();
+            let mut on = current.is_some();
+            if ui.checkbox(&mut on, "").changed() {
+                f.accent = Some(on.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e)));
+            }
+            if let Some(mut color) = current
+                && rgba_alpha_edit(ui, &mut color)
+            {
+                f.accent = Some(Some(color));
+            }
+        });
+    }
     ui.add_space(6.0);
     ui.label(RichText::new("ENTRÉE D'UN NOUVEAU SLIDE").font(semibold(10.5)).color(FAINT));
     row(ui, "Animation", |ui| {

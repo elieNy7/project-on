@@ -260,6 +260,90 @@ fn the_dressing_settings_restyle_the_subtitles() {
 }
 
 #[test]
+fn the_full_screen_model_is_listed_in_designs_and_in_the_settings() {
+    use po_design::graphics::SubtitleLook;
+    use po_design::tuning::Tunings;
+    let mut h = harness();
+    h.get_by_label("La Foi").click();
+    h.run_ok();
+    h.get_by_label_contains("Elle prend Dieu au mot").click();
+    h.run_ok();
+    h.state_mut().app().take();
+    until(&mut h, |a| a.live_frame().is_some() && !a.rendering());
+    let look = |a: &App| a.hub.program().context.subtitle.as_ref().map(|(s, _)| s.look);
+
+    // Réglages → Habillage : la liste des modèles, sans cocher « Personnaliser » d'abord.
+    h.get_by_label("Réglages").click();
+    h.run_ok();
+    h.get_by_label("Réglages · Habillage").click();
+    h.run_ok();
+    h.get_by_label("Modèle des sous-titres").scroll_to_me();
+    h.run_ok();
+    h.get_by_label("Modèle des sous-titres").click();
+    h.run_ok();
+    h.get_by_label("Plein écran transparent").click();
+    h.run_ok();
+    h.get_by_label("Enregistrer").click();
+    h.run_ok();
+    until(&mut h, |a| look(a) == Some(SubtitleLook::FullScreen));
+    // Les deux pages parlent du même modèle, et rien n'est personnalisé à tort.
+    let app = h.state_mut().app();
+    assert_eq!((app.subtitles.id.as_str(), app.subtitles.name.as_str()), ("st-plein-ecran", "Plein écran transparent"));
+    assert!(!app.tunings.subtitles.enabled);
+    assert_eq!(app.subtitle_style(), po_design::graphics::SubtitleStyle::new(SubtitleLook::FullScreen));
+    // La sortie des sous-titres (Web, NDI, HDMI) : le texte en grand, au milieu, rien derrière.
+    let program = app.hub.program();
+    // Une fois le fondu d'entrée fini.
+    let later = program.at + Duration::from_secs(5);
+    let (list, _) = app.hub.layout_at(&program, po_web::ScreenKind::Subtitles, 1920.0, 1080.0, later);
+    assert_eq!(list.background, po_design::Rgba::TRANSPARENT);
+    assert!(!list.items.is_empty() && list.text_lines().count() == list.items.len(), "le texte seul");
+    let [_, y, _, height] = list.stage;
+    assert!((y + height / 2.0 - 540.0).abs() < 1.0, "{:?}", list.stage);
+
+    // Page Designs : un autre modèle s'applique même si l'habillage est personnalisé…
+    h.get_by_label("Personnaliser : Sous-titres").scroll_to_me();
+    h.run_ok();
+    h.get_by_label("Personnaliser : Sous-titres").click();
+    h.run_ok();
+    {
+        let draft = h.state_mut().app().settings_view.draft.as_mut().unwrap();
+        let mut tunings = Tunings::from_section(draft.other.get("refonte_3"));
+        assert_eq!((tunings.subtitles.enabled, tunings.subtitles.size), (true, 120.0));
+        tunings.subtitles.size = 150.0;
+        tunings.subtitles.family = "Lora".into();
+        draft.other["refonte_3"][po_design::tuning::KEY] = tunings.to_value();
+    }
+    h.run_ok();
+    h.get_by_label("Enregistrer").click();
+    h.run_ok();
+    until(&mut h, |a| a.subtitle_style().font.size == 150.0);
+    h.get_by_label("Designs").click();
+    h.run_ok();
+    h.get_by_label("Sous-titres").click();
+    h.run_ok();
+    let choose = |h: &mut Harness<'static, Boot>, name: &str| {
+        h.get_by_label(name).scroll_to_me();
+        h.run_ok();
+        h.get_by_label(name).click();
+        h.run_ok();
+        h.get_by_label("Utiliser pour Web, NDI, HDMI").click();
+        h.run_ok();
+    };
+    choose(&mut h, "Capsule");
+    until(&mut h, |a| look(a) == Some(SubtitleLook::Pill));
+    let app = h.state_mut().app();
+    let style = app.subtitle_style();
+    assert_eq!(style.font.size, 48.0, "la taille d'un sous-titre, pas celle du plein écran");
+    assert_eq!(style.font.family, "Lora", "la police réglée reste");
+    let saved = Tunings::from_section(app.settings.other.get("refonte_3")).subtitles;
+    assert!(saved.enabled && saved.look == SubtitleLook::Pill);
+    // … et le plein écran y est aussi.
+    choose(&mut h, "Plein écran transparent");
+    until(&mut h, |a| look(a) == Some(SubtitleLook::FullScreen));
+}
+
+#[test]
 fn the_full_frame_dressing_goes_to_ndi_only_when_chosen() {
     use po_design::full_frame::{FullFrame, KEY};
     let mut h = harness();

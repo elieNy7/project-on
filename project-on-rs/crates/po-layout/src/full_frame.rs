@@ -5,7 +5,7 @@ use po_design::full_frame::FullFrame;
 use po_design::{Align, Rgba, VerticalPosition};
 
 use crate::band::push_lines;
-use crate::display::{Anchor, DisplayList, TextShadow};
+use crate::display::{Anchor, DisplayList, TextOutline, TextShadow};
 use crate::fit::{FontSpec, balanced_lines, fit_text_size, largest_unbroken_size, splitlines, wrap_lines};
 use crate::fonts::Fonts;
 use crate::room::Slide;
@@ -50,7 +50,9 @@ pub fn layout_full_frame(fonts: &mut Fonts, slide: &Slide, style: &FullFrame, wi
     let gap = if ref_lines.is_empty() || text.is_empty() { 0.0 } else { (44.0 * k).round() };
 
     // Le texte : la plus grande taille qui tient ; les vers d'un cantique gardent leurs lignes.
-    let spec = FontSpec { family: &family, weight: style.weight, letter_spacing: 0.0 };
+    let spacing = style.letter_spacing * k;
+    let outline = style.outline.map(|(color, width)| TextOutline { color, width: (width * k).max(1.0) });
+    let spec = FontSpec { family: &family, weight: style.weight, letter_spacing: spacing };
     let (mut size, mut lines) = (0.0, Vec::new());
     if !text.is_empty() {
         let box_h = (area_h - ref_h - gap).max(1.0);
@@ -93,13 +95,13 @@ pub fn layout_full_frame(fonts: &mut Fonts, slide: &Slide, style: &FullFrame, wi
         style.weight,
         size,
         style.line_height,
-        0.0,
+        spacing,
         style.color,
         x,
         anchor,
         y,
         shadow,
-        None,
+        outline,
     );
     push_lines(
         &mut list,
@@ -115,7 +117,7 @@ pub fn layout_full_frame(fonts: &mut Fonts, slide: &Slide, style: &FullFrame, wi
         anchor,
         y + text_h + gap,
         shadow,
-        None,
+        outline,
     );
     list
 }

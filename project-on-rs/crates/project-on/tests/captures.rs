@@ -172,14 +172,37 @@ fn moments(harness: &mut Harness<'static, Boot>, out: &Path) {
     harness.state_mut().app().start_countdown(countdown);
     until(harness, |a| a.live_frame().is_some() && !a.rendering());
     shot(harness, "compte-a-rebours");
-    // L'habillage plein cadre, dans une grande fenêtre puis dans la plus petite.
+    // Réglages → Habillage : la liste des modèles, puis « Plein écran transparent » choisi.
     harness.state_mut().app().page = Page::Settings;
     harness.state_mut().app().settings_view.tab = project_on::settings_page::Tab::Dressing;
+    harness.run_ok();
+    harness.get_by_label("Modèle des sous-titres").click();
+    harness.run_ok();
+    shot(harness, "habillage-liste");
+    harness.get_by_label("Plein écran transparent").click();
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shot(harness, "habillage-plein-ecran");
+    harness.get_by_label("Enregistrer").click();
+    harness.run_ok();
+    // Sa carte dans la page Designs.
+    harness.state_mut().app().page = Page::Designs;
+    harness.run_ok();
+    harness.get_by_label("Sous-titres").click();
+    for _ in 0..40 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shot(harness, "designs-plein-ecran");
+    // L'habillage plein cadre, dans une grande fenêtre puis dans la plus petite.
+    harness.state_mut().app().page = Page::Settings;
     harness.run_ok();
     for (size, name) in [((1366.0, 768.0), "plein-cadre"), ((640.0, 480.0), "etroit-plein-cadre")] {
         harness.set_size(egui::vec2(size.0, size.1));
         harness.run_ok();
-        for (label, part) in [("Plein cadre", ""), ("Marge en haut et en bas (%)", "-marges")] {
+        for (label, part) in [("Plein cadre à part", ""), ("Marge en haut et en bas (%)", "-marges")] {
             harness.get_by_label(label).scroll_to_me();
             // L'aperçu est rendu dans un fil à part.
             for _ in 0..20 {

@@ -123,8 +123,7 @@ impl Program {
 const ENTRANCE_TICK: Duration = Duration::from_millis(33);
 
 /// L'entrée d'un nouveau slide en plein cadre.
-const FULL_FADE: Animation =
-    Animation { kind: po_design::AnimationKind::Fade, duration_ms: 350, direction: po_design::Direction::Up };
+const FULL_FADE: Animation = po_design::full_frame::FADE;
 
 /// Un habillage à l'instant `now` de son entrée (depuis `since`, le passage au direct) : le groupe à
 /// dessiner et quand redessiner ; `None` : pas d'entrée, ou elle est finie. `from_top` : le texte est
