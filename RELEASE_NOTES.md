@@ -19,4 +19,4 @@
 
 Windows peut afficher un avertissement SmartScreen : « Informations complémentaires », puis « Exécuter quand même ».
 
-SHA-256 : à compléter
+SHA-256 : 05e17ab43c24a1cc7652c1d42f1a1ecc8e499b67d923aaaaaa677b27cd8299e5
