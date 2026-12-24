@@ -30,13 +30,15 @@ pub enum Action {
     Welcome,
     Pastor,
     Socials,
+    Logo,
+    Contacts,
     Quote,
     Message,
     Countdown,
 }
 
 /// (action, identifiant de la 2.8, libellé, touche par défaut).
-pub const ACTIONS: [(Action, &str, &str, &str); 21] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 23] = [
     (Action::Take, "take", "Envoyer l'aperçu au direct", "F2"),
     (Action::NextSlide, "next_slide", "Slide suivant (télécommande)", "PgDown"),
     (Action::PrevSlide, "prev_slide", "Slide précédent (télécommande)", "PgUp"),
@@ -55,6 +57,8 @@ pub const ACTIONS: [(Action, &str, &str, &str); 21] = [
     (Action::Welcome, "welcome", "Projeter l'écran d'accueil", "Ctrl+Shift+W"),
     (Action::Pastor, "pastor", "Projeter l'écran de l'orateur du jour", "Ctrl+Shift+P"),
     (Action::Socials, "socials", "Projeter l'écran « Réseaux sociaux »", "Ctrl+Shift+R"),
+    (Action::Logo, "church_logo", "Projeter le logo de l'église", "Ctrl+Shift+L"),
+    (Action::Contacts, "church_contacts", "Projeter l'écran « Contacts »", "Ctrl+Shift+A"),
     (Action::Quote, "quote", "Image de citation du direct", "Ctrl+Shift+I"),
     (Action::Message, "message", "Écrire une annonce et la projeter", "Ctrl+M"),
     (Action::Countdown, "countdown", "Compte à rebours avant le culte", "Ctrl+Shift+T"),

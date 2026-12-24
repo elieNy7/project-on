@@ -1,6 +1,7 @@
 //! Le profil de l'église (`ChurchProfile` de la 2.8, section `church` des réglages) : son nom, sa
-//! devise, son logo, ses horaires, ses réseaux, son pasteur et l'orateur du jour. Il sert aux écrans
-//! de l'église (accueil, orateur du jour, réseaux sociaux). Lu et réécrit au même format que la 2.x.
+//! devise, son logo, ses horaires, ses réseaux, ses contacts, son pasteur et l'orateur du jour. Il
+//! sert aux écrans de l'église (logo, accueil, réseaux sociaux, contacts, orateur du jour). Lu et
+//! réécrit au même format que la 2.x.
 
 use serde_json::{Map, Value, json};
 
@@ -29,6 +30,46 @@ pub const SOCIAL_PLATFORMS: [SocialPlatform; 10] = [
     SocialPlatform { key: "phone", label: "Téléphone", color: "#6B7280", placeholder: "+243 99 000 0000" },
 ];
 
+/// Les comptes de l'écran « Réseaux sociaux » (WhatsApp et le site servent aussi à contacter l'église).
+pub const NETWORK_KEYS: [&str; 8] =
+    ["facebook", "youtube", "instagram", "whatsapp", "tiktok", "x", "telegram", "website"];
+
+/// Les moyens de contact de l'écran « Contacts », dans leur ordre (l'adresse vient avant).
+pub const CONTACT_KEYS: [&str; 4] = ["phone", "whatsapp", "email", "website"];
+
+/// Un écran de l'église, que l'opérateur met au direct d'un clic ou d'un raccourci.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum ChurchScreen {
+    /// Le logo en grand et le nom de l'église.
+    #[default]
+    Logo,
+    Welcome,
+    Socials,
+    Contacts,
+    Speaker,
+}
+
+impl ChurchScreen {
+    pub const ALL: [ChurchScreen; 5] = [
+        ChurchScreen::Logo,
+        ChurchScreen::Welcome,
+        ChurchScreen::Socials,
+        ChurchScreen::Contacts,
+        ChurchScreen::Speaker,
+    ];
+
+    /// (nom du fichier, libellé).
+    pub fn names(self) -> (&'static str, &'static str) {
+        match self {
+            ChurchScreen::Logo => ("logo", "Logo"),
+            ChurchScreen::Welcome => ("accueil", "Accueil"),
+            ChurchScreen::Socials => ("reseaux-sociaux", "Réseaux sociaux"),
+            ChurchScreen::Contacts => ("contacts", "Contacts"),
+            ChurchScreen::Speaker => ("orateur-du-jour", "Orateur du jour"),
+        }
+    }
+}
+
 pub fn platform(key: &str) -> Option<&'static SocialPlatform> {
     SOCIAL_PLATFORMS.iter().find(|p| p.key == key)
 }
@@ -47,6 +88,9 @@ pub struct ChurchProfile {
     pub name: String,
     pub motto: String,
     pub logo: String,
+    /// Une plaque blanche derrière le logo (un logo sombre sur un fond sombre).
+    pub logo_plate: bool,
+    /// L'adresse de l'église.
     pub contact: String,
     /// (clé du réseau, adresse ou @compte), dans l'ordre de [`SOCIAL_PLATFORMS`].
     pub socials: Vec<(String, String)>,
@@ -63,6 +107,11 @@ pub struct ChurchProfile {
     pub show_socials_welcome: bool,
     /// Le réseau vers lequel pointe le QR code ; vide : aucun.
     pub qr_target: String,
+    /// Le moyen de contact du QR code de l'écran « Contacts » ; vide : aucun.
+    pub contact_qr: String,
+    /// Les écrans de l'église passent aussi sur les sorties Web, NDI et HDMI (non par défaut : elles
+    /// ne montrent que les textes).
+    pub on_outputs: bool,
     pub pastor_name: String,
     pub pastor_title: String,
     pub pastor_photo: String,
@@ -103,6 +152,7 @@ impl Default for ChurchProfile {
             name: String::new(),
             motto: String::new(),
             logo: String::new(),
+            logo_plate: false,
             contact: String::new(),
             socials: Vec::new(),
             primary_color: Rgba::rgb(0x0B, 0x1E, 0x3F),
@@ -116,6 +166,8 @@ impl Default for ChurchProfile {
             background_dim: 45,
             show_socials_welcome: true,
             qr_target: String::new(),
+            contact_qr: String::new(),
+            on_outputs: false,
             pastor_name: String::new(),
             pastor_title: "Pasteur".into(),
             pastor_photo: String::new(),
@@ -130,12 +182,24 @@ impl Default for ChurchProfile {
     }
 }
 
-fn text(v: &Value, key: &str) -> Option<String> {
+/// Un écran de l'église au direct, tel que le voient les sorties posées sur une vidéo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChurchView {
+    pub screen: ChurchScreen,
+    pub profile: ChurchProfile,
+}
+
+/// Un texte du profil, tel qu'il est écrit.
+fn raw(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(|x| match x {
-        Value::String(s) => Some(s.trim().to_string()),
+        Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     })
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    raw(v, key).map(|s| s.trim().to_string())
 }
 
 /// Une couleur lisible (`#rrggbb`, `rgb()`…), sinon celle par défaut (`_parse_color`).
@@ -149,22 +213,37 @@ fn color(v: &Value, key: &str, fallback: Rgba) -> Rgba {
 impl ChurchProfile {
     /// Le profil des réglages de la 2.x (`from_payload` puis `sanitized`).
     pub fn from_settings(church: Option<&Value>) -> Self {
+        Self::read(church, true)
+    }
+
+    /// Le profil en cours de saisie, dans la page Réglages : les textes gardent l'espace ou la ligne
+    /// vide que l'opérateur vient de taper à la fin (sinon « Église de » deviendrait « Églisede »).
+    pub fn from_draft(church: Option<&Value>) -> Self {
+        Self::read(church, false)
+    }
+
+    fn read(church: Option<&Value>, trim: bool) -> Self {
         let d = ChurchProfile::default();
         let Some(v) = church.filter(|v| v.is_object()) else { return d };
-        let get = |key: &str, default: &str| text(v, key).unwrap_or_else(|| default.to_string());
+        let get = |key: &str, default: &str| {
+            (if trim { text(v, key) } else { raw(v, key) }).unwrap_or_else(|| default.to_string())
+        };
         let socials_map = v.get("socials").and_then(Value::as_object);
         let socials: Vec<(String, String)> = SOCIAL_PLATFORMS
             .iter()
             .filter_map(|p| {
-                let value = socials_map?.get(p.key)?.as_str()?.trim().to_string();
+                let value = socials_map?.get(p.key)?.as_str()?;
+                let value = if trim { value.trim() } else { value }.to_string();
                 (!value.is_empty()).then(|| (p.key.to_string(), value))
             })
             .collect();
-        let qr = get("qr_target", "");
+        let known = |key: String| if socials.iter().any(|(k, _)| *k == key) { key } else { String::new() };
+        let flag = |key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
         let mut profile = ChurchProfile {
             name: get("name", ""),
             motto: get("motto", ""),
             logo: get("logo", ""),
+            logo_plate: flag("logo_plate"),
             contact: get("contact", ""),
             primary_color: color(v, "primary_color", d.primary_color),
             accent_color: color(v, "accent_color", d.accent_color),
@@ -180,7 +259,11 @@ impl ChurchProfile {
             background_image: get("background_image", ""),
             background_dim: v.get("background_dim").and_then(Value::as_i64).map_or(45, |d| d.clamp(0, 85) as u8),
             show_socials_welcome: v.get("show_socials_welcome").and_then(Value::as_bool).unwrap_or(true),
-            qr_target: if socials.iter().any(|(k, _)| *k == qr) { qr } else { String::new() },
+            qr_target: known(get("qr_target", "")),
+            contact_qr: Some(known(get("contact_qr", "")))
+                .filter(|k| CONTACT_KEYS.contains(&k.as_str()))
+                .unwrap_or_default(),
+            on_outputs: flag("on_outputs"),
             pastor_name: get("pastor_name", ""),
             pastor_title: get("pastor_title", "Pasteur"),
             pastor_photo: get("pastor_photo", ""),
@@ -218,6 +301,7 @@ impl ChurchProfile {
             ("name", json!(self.name)),
             ("motto", json!(self.motto)),
             ("logo", json!(self.logo)),
+            ("logo_plate", json!(self.logo_plate)),
             ("contact", json!(self.contact)),
             ("socials", Value::Object(socials)),
             ("primary_color", json!(hex(self.primary_color))),
@@ -238,6 +322,8 @@ impl ChurchProfile {
             ("background_dim", json!(self.background_dim)),
             ("show_socials_welcome", json!(self.show_socials_welcome)),
             ("qr_target", json!(self.qr_target)),
+            ("contact_qr", json!(self.contact_qr)),
+            ("on_outputs", json!(self.on_outputs)),
             ("pastor_name", json!(self.pastor_name)),
             ("pastor_title", json!(self.pastor_title)),
             ("pastor_photo", json!(self.pastor_photo)),
@@ -257,6 +343,46 @@ impl ChurchProfile {
     /// Les comptes renseignés.
     pub fn social_items(&self) -> Vec<(&'static SocialPlatform, &str)> {
         self.socials.iter().filter_map(|(k, v)| Some((platform(k)?, v.as_str()))).collect()
+    }
+
+    /// Change un compte (vide : le retire), en gardant l'ordre de [`SOCIAL_PLATFORMS`].
+    pub fn set_social(&mut self, key: &str, value: &str) {
+        self.socials.retain(|(k, _)| k != key);
+        if !value.is_empty() {
+            self.socials.push((key.to_string(), value.to_string()));
+            self.socials.sort_by_key(|(k, _)| SOCIAL_PLATFORMS.iter().position(|p| p.key == k));
+        }
+    }
+
+    /// Les comptes renseignés parmi `keys`, dans l'ordre de `keys`.
+    pub fn items_of(&self, keys: &[&str]) -> Vec<(&'static SocialPlatform, &str)> {
+        keys.iter().filter_map(|k| Some((platform(k)?, self.social(k)?))).collect()
+    }
+
+    /// Ce que montre l'écran « Réseaux sociaux ». Une église qui n'a donné que son téléphone ou son
+    /// e-mail les y voit encore, comme avant l'écran « Contacts ».
+    pub fn networks(&self) -> Vec<(&'static SocialPlatform, &str)> {
+        let networks = self.items_of(&NETWORK_KEYS);
+        if networks.is_empty() { self.social_items() } else { networks }
+    }
+
+    /// Les moyens de contact renseignés (sans l'adresse).
+    pub fn contacts(&self) -> Vec<(&'static SocialPlatform, &str)> {
+        self.items_of(&CONTACT_KEYS)
+    }
+
+    /// Cet écran a-t-il de quoi être montré ? Sinon, ce qui manque.
+    pub fn missing(&self, screen: ChurchScreen) -> Option<&'static str> {
+        let (empty, what) = match screen {
+            ChurchScreen::Logo => (self.logo.is_empty() && self.name.is_empty(), "Choisissez d'abord le logo."),
+            ChurchScreen::Welcome => (self.name.is_empty(), "Écrivez d'abord le nom de l'église."),
+            ChurchScreen::Socials => (self.socials.is_empty(), "Ajoutez d'abord un réseau social."),
+            ChurchScreen::Contacts => {
+                (self.contact.is_empty() && self.contacts().is_empty(), "Ajoutez d'abord un téléphone ou une adresse.")
+            }
+            ChurchScreen::Speaker => (self.speaker_info().1.is_empty(), "Écrivez d'abord le nom de l'orateur."),
+        };
+        empty.then_some(what)
     }
 
     pub fn social(&self, key: &str) -> Option<&str> {
@@ -378,6 +504,44 @@ mod tests {
         assert_eq!(map["socials"]["whatsapp"], "+243 81 243 6993");
         assert_eq!(ChurchProfile::from_settings(Some(&Value::Object(map))), p);
         assert_eq!(ChurchProfile::from_settings(None), ChurchProfile::default());
+    }
+
+    #[test]
+    fn the_networks_and_the_contacts_have_their_own_screens() {
+        let church = json!({
+            "socials": {"facebook": "@Temoin", "whatsapp": "+000 1", "phone": "+000 2", "email": "a@b.example"},
+            "contact": "12, avenue de l'Exemple", "contact_qr": "facebook", "logo_plate": true
+        });
+        let p = ChurchProfile::from_settings(Some(&church));
+        let keys = |items: Vec<(&SocialPlatform, &str)>| items.iter().map(|(p, _)| p.key).collect::<Vec<_>>();
+        assert_eq!(keys(p.networks()), ["facebook", "whatsapp"]);
+        assert_eq!(keys(p.contacts()), ["phone", "whatsapp", "email"]);
+        assert_eq!(p.contact_qr, "", "le QR des contacts vise un moyen de contact");
+        assert!(p.logo_plate);
+        assert!(!p.on_outputs, "les sorties ne montrent rien de nouveau sans le demander");
+        assert_eq!(p.missing(ChurchScreen::Contacts), None);
+        assert!(p.missing(ChurchScreen::Logo).is_some());
+        // Seulement un téléphone : l'écran des réseaux le montre encore.
+        let phone = ChurchProfile::from_settings(Some(&json!({"socials": {"phone": "+000 2"}})));
+        assert_eq!(keys(phone.networks()), ["phone"]);
+        for screen in ChurchScreen::ALL {
+            assert!(ChurchProfile::default().missing(screen).is_some(), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_keeps_the_space_being_typed() {
+        let church = json!({"name": "Église ", "service_times": "Dimanche : 9H30\n", "socials": {"phone": "+000 "}});
+        let draft = ChurchProfile::from_draft(Some(&church));
+        assert_eq!((draft.name.as_str(), draft.service_times.as_str()), ("Église ", "Dimanche : 9H30\n"));
+        assert_eq!(draft.social("phone"), Some("+000 "));
+        let saved = ChurchProfile::from_settings(Some(&church));
+        assert_eq!((saved.name.as_str(), saved.social("phone")), ("Église", Some("+000")));
+        let mut p = saved;
+        p.set_social("facebook", "@Temoin");
+        assert_eq!(p.socials[0].0, "facebook", "l'ordre des réseaux");
+        p.set_social("phone", "");
+        assert_eq!(p.socials.len(), 1);
     }
 
     #[test]

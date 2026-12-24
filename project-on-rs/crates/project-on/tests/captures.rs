@@ -221,3 +221,75 @@ fn moments(harness: &mut Harness<'static, Boot>, out: &Path) {
         }
     }
 }
+
+/// Réglages → Église avec une église inventée : chaque écran dans l'aperçu, puis les rubriques.
+/// `PO_LOGO` : le chemin d'un logo à montrer (sinon un fond fourni).
+#[test]
+#[ignore = "écrit des captures (à regarder) sous target/captures-regie"]
+fn the_church_settings() {
+    use po_design::church::ChurchScreen;
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    std::fs::create_dir_all(base.join("tmp")).unwrap();
+    let dir = tempfile::tempdir_in(base.join("tmp")).unwrap();
+    let out = base.join("captures-regie");
+    std::fs::create_dir_all(&out).unwrap();
+    let logo = std::env::var("PO_LOGO").unwrap_or_else(|_| {
+        po_layout::bundled_backgrounds_dir().join("bg-ardoise_4x3.png").to_string_lossy().to_string()
+    });
+    let mut settings = Settings::default();
+    settings.other.insert(
+        "church".into(),
+        serde_json::json!({
+            "name": "Église de l'Exemple", "motto": "Une maison de prière pour tous", "logo": logo,
+            "contact": "12, avenue du Modèle, ville de Démonstration", "contact_qr": "whatsapp",
+            "service_times": "Mercredi : 16H00\nDimanche : 9H30", "qr_target": "youtube", "on_outputs": true,
+            "socials": {
+                "facebook": "@EgliseExemple", "youtube": "@EgliseExemple", "instagram": "@eglise.exemple",
+                "whatsapp": "+000 00 000 0000", "phone": "+000 00 000 0001", "email": "contact@eglise.example",
+                "website": "www.eglise.example"
+            }
+        }),
+    );
+    let config = Config {
+        fonts_dir: po_layout::bundled_fonts_dir(),
+        locations: None,
+        database: Some(fixture(dir.path())),
+        settings,
+        windowed_projection: true,
+        web_port: None,
+    };
+    let mut h = Harness::builder()
+        .with_size([1366.0, 768.0])
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_ui_state(|ui, boot: &mut Boot| boot.ui(ui), Boot::new(config));
+    h.run_ok();
+    // Les aperçus et les vignettes sont rendus dans des fils à part.
+    let shot = |h: &mut Harness<'static, Boot>, name: &str| {
+        for _ in 0..30 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        h.render().unwrap().save(out.join(format!("eglise-{name}.png"))).unwrap();
+    };
+    h.state_mut().app().page = Page::Settings;
+    h.state_mut().app().settings_view.tab = project_on::settings_page::Tab::Church;
+    for screen in ChurchScreen::ALL {
+        h.state_mut().app().settings_view.church_screen = screen;
+        shot(&mut h, screen.names().0);
+    }
+    h.state_mut().app().show_church(ChurchScreen::Contacts);
+    until(&mut h, |a| a.live_frame().is_some() && !a.rendering());
+    h.state_mut().app().settings_view.church_screen = ChurchScreen::Contacts;
+    shot(&mut h, "au-direct");
+    for (label, name) in [("Champ : Nom de l'église", "identite"), ("Champ : Instagram", "comptes")] {
+        h.get_by_label(label).scroll_to_me();
+        shot(&mut h, name);
+    }
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.get_by_label("Projeter : Contacts").scroll_to_me();
+    shot(&mut h, "etroit");
+    h.set_size(egui::vec2(1366.0, 768.0));
+    h.state_mut().app().page = Page::Media;
+    shot(&mut h, "medias");
+}

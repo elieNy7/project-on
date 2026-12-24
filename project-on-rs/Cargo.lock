@@ -2800,6 +2800,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "svgtypes",
  "windows",
 ]
 

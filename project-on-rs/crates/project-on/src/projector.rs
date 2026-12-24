@@ -44,16 +44,19 @@ pub enum Idle {
     Background,
     /// L'écran d'accueil de l'église (son nom et son logo).
     Welcome,
+    /// Le logo de l'église, seul avec son nom.
+    Logo,
 }
 
 impl Idle {
-    pub const ALL: [Idle; 3] = [Idle::Black, Idle::Background, Idle::Welcome];
+    pub const ALL: [Idle; 4] = [Idle::Black, Idle::Background, Idle::Welcome, Idle::Logo];
 
     pub fn label(self) -> &'static str {
         match self {
             Idle::Black => "Écran noir",
             Idle::Background => "Fond du design",
-            Idle::Welcome => "Accueil de l'église (logo)",
+            Idle::Welcome => "Accueil de l'église",
+            Idle::Logo => "Logo de l'église",
         }
     }
 }
@@ -142,7 +145,7 @@ impl Blackout {
 pub struct Look<'a> {
     pub settings: &'a LocalSettings,
     pub blackout: Blackout,
-    /// L'écran d'accueil de l'église, s'il sert d'écran de repos.
+    /// L'écran de l'église (accueil ou logo) qui sert d'écran de repos.
     pub welcome: Option<&'a egui::TextureHandle>,
 }
 
@@ -403,7 +406,7 @@ impl Projector {
                         match settings.idle {
                             Idle::Black => {}
                             Idle::Background => stage.paint_resting(ui.painter(), inner),
-                            Idle::Welcome => {
+                            Idle::Welcome | Idle::Logo => {
                                 if let Some(texture) = look.welcome {
                                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                                     let rect = fit(inner, texture.size_vec2());

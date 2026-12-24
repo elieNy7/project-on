@@ -68,11 +68,34 @@ impl Choices {
 /// La taille des aperçus.
 pub const PREVIEW_SIZE: [u32; 2] = [384, 216];
 
-/// Ce qu'un aperçu montre : un design, ou l'habillage plein cadre.
+/// Un écran de l'église : son profil est lu dans la section `church` des réglages (du brouillon).
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct ChurchPreview {
+    pub(crate) screen: &'static str,
+    pub(crate) church: serde_json::Value,
+    pub(crate) place: ChurchPlace,
+}
+
+/// Où se montre l'écran de l'église d'un aperçu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum ChurchPlace {
+    /// Dans la salle.
+    Room,
+    /// Sur les sorties, à la place des sous-titres.
+    Strip,
+    /// Sur les sorties, en plein écran.
+    Panel,
+}
+
+/// La taille des aperçus des écrans de l'église : assez grande pour y lire une adresse.
+pub(crate) const CHURCH_PREVIEW_SIZE: [u32; 2] = [768, 432];
+
+/// Ce qu'un aperçu montre : un design, l'habillage plein cadre, ou un écran de l'église.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) enum PreviewBody {
     Design(DesignBody),
     FullFrame(FullFrame),
+    Church(ChurchPreview),
 }
 
 /// Une demande d'aperçu : identifiant, empreinte, contenu.
@@ -103,6 +126,7 @@ impl Previews {
                         let pixels = match &body {
                             PreviewBody::Design(design) => render_preview(&mut fonts, &mut renderer, design, &slide),
                             PreviewBody::FullFrame(style) => full_preview(&mut fonts, &mut renderer, style, &slide),
+                            PreviewBody::Church(church) => church_preview(&mut fonts, &mut renderer, church),
                         };
                         if out.send((id, key, pixels)).is_err() {
                             return;
@@ -134,6 +158,24 @@ fn checker(list: &mut DisplayList) {
         row += 1;
     }
     list.backdrop = items;
+}
+
+/// L'aperçu d'un écran de l'église, dans la salle ou sur les sorties (sur un damier).
+fn church_preview(fonts: &mut Fonts, renderer: &mut Renderer, preview: &ChurchPreview) -> Vec<u8> {
+    use po_design::church::{ChurchProfile, ChurchScreen};
+    let profile = ChurchProfile::from_settings(Some(&preview.church));
+    let screen = ChurchScreen::ALL.into_iter().find(|s| s.names().0 == preview.screen).unwrap_or_default();
+    let (w, h) = (1920.0, 1080.0);
+    let mut list = match preview.place {
+        ChurchPlace::Room => po_layout::church::layout_screen(fonts, &profile, screen, w, h),
+        ChurchPlace::Strip => po_layout::church::layout_strip(fonts, &profile, screen, w, h),
+        ChurchPlace::Panel => po_layout::church::layout_panel(fonts, &profile, screen, w, h),
+    };
+    if preview.place != ChurchPlace::Room {
+        checker(&mut list);
+    }
+    let [pw, ph] = CHURCH_PREVIEW_SIZE;
+    renderer.render(fonts, &list, pw, ph).map(|p| p.data().to_vec()).unwrap_or_default()
 }
 
 /// L'aperçu d'un design (384 × 216, RVBA prémultiplié) avec le contenu `slide`.

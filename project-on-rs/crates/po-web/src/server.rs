@@ -13,9 +13,11 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
+use po_design::church::ChurchView;
 use po_design::full_frame::FullFrame;
 use po_design::graphics::SubtitleStyle;
 use po_design::{Animation, Rgba, SlideSource};
+use po_layout::church::{layout_panel, layout_strip};
 use po_layout::graphics::{layout_subtitle_with_reference, test_pattern};
 use po_layout::{DisplayList, Fonts, Item, Slide, layout_full_frame};
 use po_render::Renderer;
@@ -37,6 +39,11 @@ pub struct Context {
     pub subtitle: Option<(SubtitleStyle, String)>,
     /// Le style du plein cadre.
     pub full: FullFrame,
+    /// Un écran de l'église (logo, réseaux, contacts…) est au direct, à la place du texte : les
+    /// sorties le montrent si l'église l'a choisi (`on_outputs`), sinon elles restent vides.
+    pub church: Option<Arc<ChurchView>>,
+    /// Les sous-titres sont en plein écran (« Plein écran transparent ») : l'écran de l'église aussi.
+    pub church_full: bool,
 }
 
 /// Les ajustements propres à une sortie HDMI (`HdmiSettings` de la 2.8) : la taille du texte
@@ -112,6 +119,8 @@ impl Program {
         let (a, b) = (&self.context, &other.context);
         self.seq == other.seq
             && a.hidden == b.hidden
+            && a.church == b.church
+            && (a.church.is_none() || a.church_full == b.church_full)
             && match kind {
                 ScreenKind::Subtitles => a.subtitle == b.subtitle,
                 ScreenKind::FullFrame => a.full == b.full,
@@ -350,6 +359,21 @@ impl Hub {
         let c = &program.context;
         let mut next: Option<Duration> = None;
         let list = match kind {
+            _ if c.church.is_some() => {
+                let view = c.church.as_ref().filter(|v| v.profile.on_outputs && !c.hidden);
+                let mut list = match view {
+                    Some(v) if kind == ScreenKind::Subtitles && !c.church_full => {
+                        layout_strip(&mut fonts, &v.profile, v.screen, width, height)
+                    }
+                    Some(v) => layout_panel(&mut fonts, &v.profile, v.screen, width, height),
+                    None => DisplayList::blank(width, height, Rgba::TRANSPARENT),
+                };
+                if let Some((group, again)) = entrance(FULL_FADE, false, &list, program.at, now, height) {
+                    list.items = vec![Item::Group(group)];
+                    next = Some(again);
+                }
+                list
+            }
             ScreenKind::Subtitles => {
                 let mut list = DisplayList::blank(width, height, Rgba::TRANSPARENT);
                 if let Some((style, text)) = c.subtitle.as_ref().filter(|_| !c.hidden) {

@@ -1,14 +1,21 @@
 //! Les écrans de l'église (`church_graphics.py` de la 2.8) : l'**accueil** (titre, logo, nom,
 //! devise, horaires, orateur du jour, réseaux, QR code), l'**orateur du jour** (photo, titre, nom,
-//! message) et les **réseaux sociaux** (chaque compte en grand, QR code). La 2.8 les dessinait en
+//! message) et les **réseaux sociaux** (chaque compte en grand, QR code) ; et ceux de la 3.2 : le
+//! **logo** en grand et les **contacts** (adresse, téléphone, e-mail…). La 2.8 les dessinait en
 //! images avec PIL ; ici ce sont des listes d'affichage, dessinées par le même moteur que les slides.
+//!
+//! [`layout_screen`] les met en page pour la salle ; [`layout_strip`] et [`layout_panel`] pour les
+//! sorties posées sur une vidéo (sous-titres et plein cadre), quand l'église l'a choisi.
 
 use po_design::Rgba;
-use po_design::church::{ChurchBackground, ChurchProfile, SocialPlatform, display_handle, link_url, platform};
+use po_design::church::{
+    ChurchBackground, ChurchProfile, ChurchScreen, SocialPlatform, display_handle, link_url, platform,
+};
 
-use crate::display::{Anchor, DisplayList, Group, Item, Stop, TextLine};
+use crate::display::{Anchor, DisplayList, Group, Item, Stop, TextLine, TextShadow};
 use crate::fit::{FontSpec, wrap_lines};
 use crate::fonts::Fonts;
+use crate::social_icons::badge;
 
 /// Le fond : dégradé (la couleur de l'église vers 55 % d'elle-même), uni, ou image assombrie.
 fn background(profile: &ChurchProfile, w: f32, h: f32) -> (Rgba, Vec<Item>) {
@@ -77,6 +84,27 @@ impl Canvas<'_> {
         width
     }
 
+    /// Le nom de l'église sous un titre, sur une ligne : il rapetisse plutôt que de déborder.
+    fn subtitle(&mut self, text: &str, x: f32, top: f32, max_w: f32, unit: f32, color: Rgba) {
+        if !text.is_empty() {
+            let (size, _) = self.shrink(text, (34.0 * unit).round(), false, max_w);
+            self.line(text, x, top, size, false, color, Anchor::Middle);
+        }
+    }
+
+    /// La plus grande taille, jusqu'à `size`, où `text` tient sur une ligne de `max_w` ; et sa largeur.
+    fn shrink(&mut self, text: &str, size: f32, bold: bool, max_w: f32) -> (f32, f32) {
+        let weight = if bold { 700 } else { 400 };
+        let mut size = size;
+        loop {
+            let w = self.fonts.qt_advance(text, &self.family, weight, size, 0.0);
+            if w <= max_w || size <= 8.0 {
+                return (size, w);
+            }
+            size -= 1.0;
+        }
+    }
+
     fn wrap(&mut self, text: &str, size: f32, bold: bool, width: f32) -> Vec<String> {
         let spec = FontSpec { family: &self.family, weight: if bold { 700 } else { 400 }, letter_spacing: 0.0 };
         wrap_lines(self.fonts, text, spec, size, width)
@@ -96,28 +124,44 @@ impl Canvas<'_> {
     }
 
     /// Le logo, centré sur `cx`, haut de `max_h` au plus ; rend sa hauteur.
-    fn logo(&mut self, path: &str, cx: f32, top: f32, max_h: f32) -> f32 {
-        let Some((iw, ih)) = crate::backdrop::image_size_of(path) else { return 0.0 };
-        let scale = (max_h / ih).min(max_h * 2.5 / iw);
-        let (w, h) = (iw * scale, ih * scale);
-        self.items.push(Item::Image { path: path.to_string(), x: cx - w / 2.0, y: top, w, h, opacity: 1.0 });
-        h
+    fn logo(&mut self, profile: &ChurchProfile, cx: f32, top: f32, max_h: f32) -> f32 {
+        self.logo_in(profile, cx, top, max_h * 2.5, max_h).1
     }
 
-    /// Une pastille de réseau : un disque à sa couleur et son initiale.
+    /// Le logo (et sa plaque blanche, si l'église l'a choisie), centré sur `cx`, dans `max_w` ×
+    /// `max_h` ; rend sa taille, nulle sans logo.
+    fn logo_in(&mut self, profile: &ChurchProfile, cx: f32, top: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+        let Some((iw, ih)) = crate::backdrop::image_size_of(&profile.logo) else { return (0.0, 0.0) };
+        let pad = if profile.logo_plate { max_h * 0.09 } else { 0.0 };
+        let scale = ((max_h - 2.0 * pad) / ih).min((max_w - 2.0 * pad) / iw);
+        let (w, h) = (iw * scale, ih * scale);
+        let (full_w, full_h) = (w + 2.0 * pad, h + 2.0 * pad);
+        if profile.logo_plate {
+            self.items.push(Item::Rect {
+                x: cx - full_w / 2.0,
+                y: top,
+                w: full_w,
+                h: full_h,
+                radius: pad,
+                color: Rgba::WHITE,
+            });
+        }
+        self.items.push(Item::Image { path: profile.logo.clone(), x: cx - w / 2.0, y: top + pad, w, h, opacity: 1.0 });
+        (full_w, full_h)
+    }
+
+    /// Une pastille de réseau : son icône en blanc sur sa couleur.
     fn badge(&mut self, x: f32, y: f32, p: &SocialPlatform, d: f32) {
-        self.items.push(Item::Rect { x, y, w: d, h: d, radius: d / 2.0, color: po_design::parse_color(p.color) });
-        let letter = match p.key {
-            "youtube" => "▶",
-            "website" => "W",
-            "email" => "@",
-            "phone" => "+",
-            _ => &p.label[..1],
-        };
-        let size = (d * 0.5).round();
-        let m = self.fonts.qt_metrics(&self.family, 700, size);
-        let top = y + (d - m.height as f32) / 2.0;
-        self.line(letter, x + d / 2.0, top, size, true, Rgba::WHITE, Anchor::Middle);
+        self.items.extend(badge(p.key, po_design::parse_color(p.color), Rgba::WHITE, x, y, d));
+    }
+
+    /// Une pastille sur un écran de l'église : un réseau garde sa couleur ; un moyen de contact
+    /// (téléphone, e-mail, adresse…) prend celles de l'église.
+    fn church_badge(&mut self, x: f32, y: f32, key: &str, profile: &ChurchProfile, d: f32) {
+        match platform(key).filter(|p| !matches!(p.key, "phone" | "email" | "website")) {
+            Some(p) => self.badge(x, y, p, d),
+            None => self.items.extend(badge(key, profile.accent_color, profile.primary_color, x, y, d)),
+        }
     }
 
     /// Un QR code sur fond blanc, coin en (`x`, `y`), côté `side`.
@@ -182,7 +226,7 @@ impl Canvas<'_> {
             let mut x = cx - total / 2.0;
             let top = y + index as f32 * line_h;
             for (p, label, w) in row {
-                self.badge(x, top, p, d);
+                self.church_badge(x, top, p.key, profile, d);
                 let m = self.fonts.qt_metrics(&self.family, 400, size);
                 self.line(
                     label,
@@ -319,7 +363,7 @@ pub fn layout_welcome(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
             c.line(&profile.welcome_title.to_uppercase(), cx, y, (34.0 * u).round(), true, accent, Anchor::Middle);
             y += 64.0 * u;
         }
-        let logo_h = c.logo(&profile.logo, cx, y, 220.0 * u);
+        let logo_h = c.logo(profile, cx, y, 220.0 * u);
         y += if logo_h > 0.0 { logo_h + 40.0 * u } else { 60.0 * u };
         let name = if profile.name.is_empty() { "Bienvenue" } else { &profile.name };
         let (size, lines) = c.fit(name, text_w, 240.0 * u, 104.0 * u, 46.0 * u, 1.15);
@@ -474,10 +518,8 @@ pub fn layout_socials(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
     let (accent, text) = (profile.accent_color, profile.text_color);
     let margin = 110.0 * unit;
     c.line("Restons connectés", width / 2.0, margin, (76.0 * unit).round(), true, text, Anchor::Middle);
-    if !profile.name.is_empty() {
-        c.line(&profile.name, width / 2.0, margin + 100.0 * unit, (34.0 * unit).round(), false, accent, Anchor::Middle);
-    }
-    let items: Vec<_> = profile.social_items().into_iter().take(7).collect();
+    c.subtitle(&profile.name, width / 2.0, margin + 100.0 * unit, width * 0.9, unit, accent);
+    let items = profile.networks();
     let qr = platform(&profile.qr_target);
     let photo_w = c.portrait(
         &profile.pastor_photo,
@@ -497,12 +539,18 @@ pub fn layout_socials(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
     }
     let list_top = margin + 210.0 * unit;
     let available = height - list_top - margin;
-    let row_h = if items.is_empty() { 0.0 } else { (112.0 * unit).min(available / items.len() as f32) };
+    // Plus de cinq comptes : deux colonnes, pour rester lisibles du fond de la salle.
+    let list_right = if qr.is_some() { width - margin - 440.0 * unit } else { width - margin };
+    let columns = if items.len() > 5 && list_right - list_left > 1000.0 * unit { 2 } else { 1 };
+    let per_column = items.len().div_ceil(columns);
+    let column_w = (list_right - list_left) / columns as f32;
+    let row_h = if items.is_empty() { 0.0 } else { (112.0 * unit).min(available / per_column as f32) };
     let d = (row_h * 0.62).round();
     for (index, (p, value)) in items.iter().enumerate() {
-        let top = list_top + index as f32 * row_h;
-        c.badge(list_left, top, p, d);
-        let tx = list_left + d + 26.0 * unit;
+        let left = list_left + (index / per_column) as f32 * column_w;
+        let top = list_top + (index % per_column) as f32 * row_h;
+        c.church_badge(left, top, p.key, profile, d);
+        let tx = left + d + 26.0 * unit;
         c.line(
             p.label,
             tx,
@@ -512,15 +560,9 @@ pub fn layout_socials(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
             text.with_alpha(170.0 / 255.0),
             Anchor::Start,
         );
-        c.line(
-            &display_handle(p.key, value),
-            tx,
-            top + row_h * 0.26,
-            (row_h * 0.36).round(),
-            true,
-            text,
-            Anchor::Start,
-        );
+        let shown = display_handle(p.key, value);
+        let (size, _) = c.shrink(&shown, (row_h * 0.36).round(), true, column_w - d - 50.0 * unit);
+        c.line(&shown, tx, top + row_h * 0.26, size, true, text, Anchor::Start);
     }
     if items.is_empty() {
         c.line(
@@ -550,9 +592,326 @@ pub fn layout_socials(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, he
         }
     }
     if photo_w == 0.0 {
-        c.logo(&profile.logo, width / 2.0, height - 120.0 * unit, 80.0 * unit);
+        c.logo(profile, width / 2.0, height - 120.0 * unit, 80.0 * unit);
     }
     finish(width, height, background(profile, width, height), c.items)
+}
+
+/// Un écran de l'église, pour la salle.
+pub fn layout_screen(
+    fonts: &mut Fonts,
+    profile: &ChurchProfile,
+    screen: ChurchScreen,
+    width: f32,
+    height: f32,
+) -> DisplayList {
+    match screen {
+        ChurchScreen::Logo => layout_logo(fonts, profile, width, height),
+        ChurchScreen::Welcome => layout_welcome(fonts, profile, width, height),
+        ChurchScreen::Socials => layout_socials(fonts, profile, width, height),
+        ChurchScreen::Contacts => layout_contacts(fonts, profile, width, height),
+        ChurchScreen::Speaker => layout_speaker(fonts, profile, width, height),
+    }
+}
+
+/// L'écran « Logo » : le logo aussi grand que possible et le nom de l'église dessous ; sans logo,
+/// le nom en grand.
+pub fn layout_logo(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, height: f32) -> DisplayList {
+    let family = fonts.resolve_family(&profile.font_family);
+    let mut c = Canvas { fonts, family, items: Vec::new() };
+    let unit = width.min(height) / 1080.0;
+    let cx = width / 2.0;
+    let has_logo = crate::backdrop::image_size_of(&profile.logo).is_some();
+    let name = match (profile.name.is_empty(), has_logo) {
+        (false, _) => profile.name.as_str(),
+        (true, true) => "",
+        (true, false) => "Choisissez votre logo dans Réglages → Église",
+    };
+    let start = if has_logo { 72.0 } else { 150.0 };
+    let (size, lines) = if name.is_empty() {
+        (0.0, Vec::new())
+    } else {
+        c.fit(name, width * 0.8, height * if has_logo { 0.16 } else { 0.5 }, start * unit, 40.0 * unit, 1.15)
+    };
+    let text_h = size * 1.15 * lines.len() as f32;
+    let gap = if has_logo && !lines.is_empty() { 56.0 * unit } else { 0.0 };
+    // Le logo d'abord, pour connaître sa hauteur ; puis le bloc entier est centré.
+    let max_h = height * 0.8 - text_h - gap;
+    let (_, logo_h) = c.logo_in(profile, cx, 0.0, width * 0.72, max_h.min(height * 0.62));
+    let top = (height - logo_h - gap - text_h) / 2.0;
+    for item in &mut c.items {
+        if let Item::Image { y, .. } | Item::Rect { y, .. } = item {
+            *y += top;
+        }
+    }
+    let mut y = top + logo_h + gap;
+    for line in &lines {
+        c.line(line, cx, y, size, true, profile.text_color, Anchor::Middle);
+        y += size * 1.15;
+    }
+    finish(width, height, background(profile, width, height), c.items)
+}
+
+/// Une ligne de l'écran « Contacts » : l'icône, le libellé et sa valeur.
+fn contact_rows(profile: &ChurchProfile) -> Vec<(&'static str, &'static str, String)> {
+    let mut rows = Vec::new();
+    if !profile.contact.is_empty() {
+        rows.push(("address", "Adresse", profile.contact.clone()));
+    }
+    for (p, value) in profile.contacts() {
+        rows.push((p.key, p.label, display_handle(p.key, value)));
+    }
+    let times = profile.times();
+    if !times.is_empty() {
+        rows.push(("times", "Horaires des cultes", times.join("  ·  ")));
+    }
+    rows
+}
+
+/// L'écran « Contacts » : l'adresse, le téléphone, WhatsApp, l'e-mail, le site et les horaires, avec
+/// le QR code choisi (sinon le logo) à droite.
+pub fn layout_contacts(fonts: &mut Fonts, profile: &ChurchProfile, width: f32, height: f32) -> DisplayList {
+    let family = fonts.resolve_family(&profile.font_family);
+    let mut c = Canvas { fonts, family, items: Vec::new() };
+    let unit = width.min(height) / 1080.0;
+    let (accent, text) = (profile.accent_color, profile.text_color);
+    let margin = 110.0 * unit;
+    c.line("Nous contacter", width / 2.0, margin * 0.8, (76.0 * unit).round(), true, text, Anchor::Middle);
+    c.subtitle(&profile.name, width / 2.0, margin * 0.8 + 100.0 * unit, width * 0.9, unit, accent);
+    let rows = contact_rows(profile);
+    if rows.is_empty() {
+        c.line(
+            "Ajoutez votre téléphone et votre adresse dans Réglages → Église",
+            width / 2.0,
+            height / 2.0,
+            (34.0 * unit).round(),
+            false,
+            text.with_alpha(200.0 / 255.0),
+            Anchor::Middle,
+        );
+        return finish(width, height, background(profile, width, height), c.items);
+    }
+    let list_top = margin + 200.0 * unit;
+    let available = height - list_top - margin * 0.8;
+
+    // À droite : le QR code, sinon le logo.
+    let side = 380.0 * unit;
+    let right_x = width - margin - side;
+    let qr = platform(&profile.contact_qr).and_then(|p| Some((p, profile.social(p.key)?)));
+    let mut right = false;
+    if let Some((p, value)) = qr {
+        let y = list_top + ((available - side) / 2.0 - 20.0 * unit).max(0.0);
+        if c.qr(&link_url(p.key, value), right_x, y, side) {
+            let label = format!("Scannez · {}", p.label);
+            let size = (30.0 * unit).round();
+            c.line(&label, right_x + side / 2.0, y + side + 18.0 * unit, size, true, accent, Anchor::Middle);
+            right = true;
+        }
+    }
+    if !right {
+        let start = c.items.len();
+        let (_, h) = c.logo_in(profile, right_x + side / 2.0, list_top, side, side);
+        for item in &mut c.items[start..] {
+            if let Item::Image { y, .. } | Item::Rect { y, .. } = item {
+                *y += (available - h) / 2.0;
+            }
+        }
+        right = h > 0.0;
+    }
+
+    // À gauche : les lignes, resserrées jusqu'à tenir en hauteur ; seules, elles se centrent.
+    let room = if right { right_x - 60.0 * unit - margin } else { width * 0.72 };
+    let mut k = 1.0f32;
+    loop {
+        let u = unit * k;
+        let (d, label_size, size) = ((84.0 * u).round(), (26.0 * u).round(), (44.0 * u).round());
+        let (label_h, line_h, gap) = (36.0 * u, size * 1.2, 34.0 * u);
+        let text_x = d + 28.0 * u;
+        let wrapped: Vec<Vec<String>> =
+            rows.iter().map(|(_, _, value)| c.wrap(value, size, true, room - text_x)).collect();
+        let heights: Vec<f32> = wrapped.iter().map(|l| (label_h + line_h * l.len() as f32).max(d)).collect();
+        let total = heights.iter().sum::<f32>() + gap * (rows.len() as f32 - 1.0);
+        if total > available && k > 0.4 {
+            k -= 0.05;
+            continue;
+        }
+        let family = c.family.clone();
+        let widest =
+            wrapped.iter().flatten().map(|l| c.fonts.qt_advance(l, &family, 700, size, 0.0)).fold(0.0, f32::max);
+        let left = if right { margin } else { ((width - text_x - widest) / 2.0).max(margin) };
+        let mut y = list_top + ((available - total) / 2.0).max(0.0);
+        for (((key, label, _), lines), h) in rows.iter().zip(&wrapped).zip(&heights) {
+            c.church_badge(left, y + (h - d) / 2.0, key, profile, d);
+            let mut top = y + (h - label_h - line_h * lines.len() as f32) / 2.0;
+            c.line(label, left + text_x, top, label_size, false, text.with_alpha(170.0 / 255.0), Anchor::Start);
+            top += label_h;
+            for line in lines {
+                c.line(line, left + text_x, top, size, true, text, Anchor::Start);
+                top += line_h;
+            }
+            y += h + gap;
+        }
+        break;
+    }
+    finish(width, height, background(profile, width, height), c.items)
+}
+
+/// Un écran de l'église sur la sortie « plein cadre » : le même que dans la salle, sans son fond
+/// (la scène est derrière), les textes ombrés pour rester lisibles.
+pub fn layout_panel(
+    fonts: &mut Fonts,
+    profile: &ChurchProfile,
+    screen: ChurchScreen,
+    width: f32,
+    height: f32,
+) -> DisplayList {
+    let mut list = layout_screen(fonts, profile, screen, width, height);
+    list.background = Rgba::TRANSPARENT;
+    list.backdrop.clear();
+    let k = height / 1080.0;
+    for item in &mut list.items {
+        if let Item::Text(line) = item {
+            line.shadow =
+                Some(TextShadow { color: Rgba::new(0, 0, 0, 200), blur: 8.0 * k, dx: 0.0, dy: (2.0 * k).round() });
+        }
+    }
+    list
+}
+
+/// Un écran de l'église sur les sorties des sous-titres (Web, NDI, HDMI) : une carte en bas de
+/// l'image, à la place des sous-titres (le texte est interrompu). Rien si l'église n'a rien à y dire.
+pub fn layout_strip(
+    fonts: &mut Fonts,
+    profile: &ChurchProfile,
+    screen: ChurchScreen,
+    width: f32,
+    height: f32,
+) -> DisplayList {
+    let mut list = DisplayList::blank(width, height, Rgba::TRANSPARENT);
+    if profile.missing(screen).is_some() {
+        return list;
+    }
+    let family = fonts.resolve_family(&profile.font_family);
+    let mut c = Canvas { fonts, family, items: Vec::new() };
+    let unit = width.min(height) / 1080.0;
+    let (accent, text) = (profile.accent_color, profile.text_color);
+    let (margin, pad) = (60.0 * unit, 30.0 * unit);
+    // Le logo prend un carré à gauche ; le reste va aux textes.
+    let logo_side = if crate::backdrop::image_size_of(&profile.logo).is_some() { 130.0 * unit } else { 0.0 };
+    let logo_gap = if logo_side > 0.0 { 32.0 * unit } else { 0.0 };
+    let room = width - 2.0 * (margin + pad) - logo_side - logo_gap - 10.0 * unit;
+
+    // Les textes : (texte, taille, gras, couleur), puis les comptes à la suite.
+    let mut heads: Vec<(String, f32, bool, Rgba)> = Vec::new();
+    let soft = text.with_alpha(215.0 / 255.0);
+    let mut handles: Vec<(&'static str, String)> = Vec::new();
+    match screen {
+        ChurchScreen::Logo | ChurchScreen::Welcome => {
+            if screen == ChurchScreen::Welcome && !profile.welcome_title.is_empty() {
+                heads.push((profile.welcome_title.to_uppercase(), 26.0, true, accent));
+            }
+            heads.push((profile.name.clone(), 46.0, true, text));
+            heads.push((profile.motto.clone(), 28.0, false, soft));
+        }
+        ChurchScreen::Speaker => {
+            heads.push(("ORATEUR DU JOUR".into(), 26.0, true, accent));
+            heads.push((profile.speaker_label(), 46.0, true, text));
+            heads.push((profile.speaker_message.clone(), 28.0, false, soft));
+        }
+        ChurchScreen::Socials => {
+            heads.push((profile.name.clone(), 28.0, true, accent));
+            handles.extend(profile.networks().into_iter().map(|(p, v)| (p.key, display_handle(p.key, v))));
+        }
+        ChurchScreen::Contacts => {
+            heads.push((profile.name.clone(), 28.0, true, accent));
+            handles.extend(contact_rows(profile).into_iter().filter(|r| r.0 != "times").map(|(k, _, v)| (k, v)));
+        }
+    }
+    heads.retain(|(t, ..)| !t.is_empty());
+
+    // Une ligne trop longue rapetisse, pour ne jamais sortir de la carte.
+    let heads: Vec<_> = heads
+        .into_iter()
+        .map(|(t, size, bold, color)| {
+            let (size, w) = c.shrink(&t, (size * unit).round(), bold, room);
+            (t, size, bold, color, w)
+        })
+        .collect();
+    let (d, icon_gap, gap) = ((44.0 * unit).round(), 12.0 * unit, 40.0 * unit);
+    let mut rows: Vec<Vec<(&'static str, String, f32, f32)>> = Vec::new();
+    let mut row_w = f32::MAX;
+    for (key, value) in handles {
+        let (size, w) = c.shrink(&value, (32.0 * unit).round(), true, room - d - icon_gap);
+        let piece = d + icon_gap + w;
+        if row_w + gap + piece > room {
+            rows.push(Vec::new());
+            row_w = piece;
+        } else {
+            row_w += gap + piece;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push((key, value, size, piece));
+        }
+    }
+    let row_h = 58.0 * unit;
+    let row_width =
+        |r: &Vec<(&str, String, f32, f32)>| r.iter().map(|p| p.3).sum::<f32>() + gap * (r.len() as f32 - 1.0);
+    let text_w = heads.iter().map(|h| h.4).chain(rows.iter().map(row_width)).fold(0.0, f32::max);
+    let heads_h: f32 = heads.iter().map(|h| h.1 * 1.3).sum();
+    let head_gap = if heads.is_empty() || rows.is_empty() { 0.0 } else { 10.0 * unit };
+    let text_h = heads_h + head_gap + row_h * rows.len() as f32;
+
+    // La carte : à la mesure de son contenu, centrée en bas.
+    let content_h = text_h.max(logo_side);
+    let (card_w, card_h) =
+        (text_w + logo_side + if text_w > 0.0 { logo_gap } else { 0.0 } + 2.0 * pad, content_h + 2.0 * pad);
+    let (x, y) = ((width - card_w) / 2.0, height - margin - card_h);
+    c.items.push(Item::Rect {
+        x,
+        y,
+        w: card_w,
+        h: card_h,
+        radius: 22.0 * unit,
+        // Opaque : sur une sortie HDMI, la couleur de clé ne doit pas la teinter.
+        color: profile.primary_color.with_alpha(1.0),
+    });
+    c.items.push(Item::Rect {
+        x: x + 22.0 * unit,
+        y: y + card_h - 5.0 * unit,
+        w: card_w - 44.0 * unit,
+        h: 5.0 * unit,
+        radius: 2.5 * unit,
+        color: accent,
+    });
+    if logo_side > 0.0 {
+        let start = c.items.len();
+        let (_, h) = c.logo_in(profile, x + pad + logo_side / 2.0, y + pad, logo_side, logo_side);
+        for item in &mut c.items[start..] {
+            if let Item::Image { y, .. } | Item::Rect { y, .. } = item {
+                *y += (content_h - h) / 2.0;
+            }
+        }
+    }
+    let tx = x + pad + logo_side + logo_gap;
+    let mut ty = y + pad + (content_h - text_h) / 2.0;
+    for (t, size, bold, color, _) in &heads {
+        c.line(t, tx, ty, *size, *bold, *color, Anchor::Start);
+        ty += size * 1.3;
+    }
+    ty += head_gap;
+    for row in &rows {
+        let mut px = tx;
+        for (key, value, size, piece) in row {
+            c.church_badge(px, ty + (row_h - d) / 2.0, key, profile, d);
+            let m = c.fonts.qt_metrics(&c.family, 700, *size);
+            c.line(value, px + d + icon_gap, ty + (row_h - m.height as f32) / 2.0, *size, true, text, Anchor::Start);
+            px += piece + gap;
+        }
+        ty += row_h;
+    }
+    list.stage = [x, y, card_w, card_h];
+    list.items = c.items;
+    list
 }
 
 /// Le compte le plus partagé entre les réseaux (« @MonEglise »), sinon le premier (`_main_handle`).
@@ -687,7 +1046,7 @@ pub fn layout_quote(
 
     // En-tête : petit logo et nom de l'église en capitales espacées.
     let top = (margin * 0.85).round();
-    let logo_h = c.logo(&profile.logo, w / 2.0, top, 46.0 * unit);
+    let logo_h = c.logo(profile, w / 2.0, top, 46.0 * unit);
     let mut header_bottom = top + logo_h;
     if !profile.name.is_empty() {
         let y = top + if logo_h > 0.0 { logo_h + 12.0 * unit } else { 0.0 };
@@ -1129,6 +1488,115 @@ Samedi : 15H00"
         }
         let empty = texts(&layout_socials(&mut fonts, &ChurchProfile::default(), 1920.0, 1080.0));
         assert!(empty.contains("Ajoutez vos réseaux"));
+    }
+
+    /// Le profil d'une église inventée où tout est rempli.
+    fn full_profile() -> ChurchProfile {
+        let mut p = profile();
+        p.contact = "12, avenue de l'Exemple, quartier du Modèle, ville de Démonstration".into();
+        p.contact_qr = "whatsapp".into();
+        for (k, v) in [
+            ("instagram", "@Eglise"),
+            ("tiktok", "@Eglise"),
+            ("x", "@Eglise"),
+            ("telegram", "t.me/Eglise"),
+            ("website", "https://www.eglise.example/"),
+            ("email", "contact@eglise.example"),
+        ] {
+            p.socials.push((k.into(), v.into()));
+        }
+        p
+    }
+
+    fn inside(list: &DisplayList, name: &str) {
+        for line in list.text_lines() {
+            let left = match line.anchor {
+                Anchor::Start => line.x,
+                Anchor::Middle => line.x - line.width / 2.0,
+                Anchor::End => line.x - line.width,
+            };
+            assert!(left >= -1.0 && left + line.width <= list.width + 1.0, "{name} : « {} » déborde", line.text);
+            assert!(line.baseline > 0.0 && line.baseline < list.height, "{name} : « {} » hors de l'écran", line.text);
+        }
+    }
+
+    #[test]
+    fn the_logo_and_contacts_screens() {
+        let mut fonts = fonts();
+        let mut p = full_profile();
+        let logo = layout_logo(&mut fonts, &p, 1920.0, 1080.0);
+        assert!(texts(&logo).contains("OUVRIERS"));
+        let image = |l: &DisplayList| {
+            l.items.iter().find_map(|i| match i {
+                Item::Image { x, y, w, h, .. } => Some([*x, *y, *w, *h]),
+                _ => None,
+            })
+        };
+        let [x, y, w, h] = image(&logo).unwrap();
+        assert!(h > 540.0 && y > 0.0 && (x + w / 2.0 - 960.0).abs() < 1.0, "le logo en grand, au milieu");
+        // La plaque blanche entoure le logo, dans la même hauteur.
+        p.logo_plate = true;
+        let plated = layout_logo(&mut fonts, &p, 1920.0, 1080.0);
+        let plate = plated.items.iter().any(|i| {
+            matches!((i, image(&plated)), (Item::Rect { x: px, w: pw, color, .. }, Some([x, _, w, _]))
+                if *color == Rgba::WHITE && *px < x && px + pw > x + w)
+        });
+        assert!(plate, "la plaque");
+        // Sans logo : le nom en grand ; sans rien : ce qu'il faut faire.
+        p.logo.clear();
+        assert!(layout_logo(&mut fonts, &p, 1920.0, 1080.0).text_lines().any(|l| l.size > 90.0));
+        assert!(texts(&layout_logo(&mut fonts, &ChurchProfile::default(), 1920.0, 1080.0)).contains("Réglages"));
+
+        let contacts = texts(&layout_contacts(&mut fonts, &full_profile(), 1920.0, 1080.0));
+        for wanted in [
+            "Nous contacter",
+            "Adresse",
+            "avenue",
+            "+243812436993",
+            "contact@eglise.example",
+            "9H30",
+            "Scannez · WhatsApp",
+        ] {
+            assert!(contacts.contains(wanted), "{wanted} absent : {contacts}");
+        }
+        assert!(!contacts.contains("Facebook"), "les réseaux ont leur écran : {contacts}");
+        let empty = texts(&layout_contacts(&mut fonts, &ChurchProfile::default(), 1920.0, 1080.0));
+        assert!(empty.contains("Ajoutez votre téléphone"));
+    }
+
+    #[test]
+    fn every_church_screen_stays_inside_every_output() {
+        let mut fonts = fonts();
+        let full = full_profile();
+        let mut long = full_profile();
+        long.name = "ASSEMBLÉE DES TÉMOINS DE LA PREMIÈRE HEURE ET DE TOUTES LES SUIVANTES, PAROISSE CENTRALE".into();
+        long.contact = format!("{0}, {0}, {0}", long.contact);
+        for p in [&full, &long] {
+            for screen in ChurchScreen::ALL {
+                for (w, h) in [(1920.0, 1080.0), (1024.0, 768.0), (1280.0, 720.0)] {
+                    let name = format!("{screen:?} {w}×{h}");
+                    if screen != ChurchScreen::Speaker && screen != ChurchScreen::Welcome {
+                        inside(&layout_screen(&mut fonts, p, screen, w, h), &name);
+                    }
+                    let strip = layout_strip(&mut fonts, p, screen, w, h);
+                    inside(&strip, &format!("bandeau {name}"));
+                    let [x, y, sw, sh] = strip.stage;
+                    assert!(x >= 0.0 && y >= 0.0 && x + sw <= w && y + sh <= h, "{name} : la carte {:?}", strip.stage);
+                    assert_eq!(strip.background, Rgba::TRANSPARENT);
+                }
+            }
+        }
+        // Le plein cadre : le même contenu, sans fond.
+        let panel = layout_panel(&mut fonts, &full, ChurchScreen::Socials, 1920.0, 1080.0);
+        assert_eq!(panel.background, Rgba::TRANSPARENT);
+        assert!(panel.backdrop.is_empty());
+        assert!(panel.text_lines().all(|l| l.shadow.is_some()));
+        // Rien à dire : rien à l'écran.
+        assert!(
+            layout_strip(&mut fonts, &ChurchProfile::default(), ChurchScreen::Contacts, 1920.0, 1080.0)
+                .items
+                .is_empty()
+        );
     }
 
     #[test]

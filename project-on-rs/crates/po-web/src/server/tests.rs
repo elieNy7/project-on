@@ -547,3 +547,40 @@ fn the_full_frame_fades_in_and_its_image_is_transparent_around_the_text() {
     }
     assert!(pixels.chunks(4).any(|p| p[3] == 255), "du texte opaque");
 }
+
+#[test]
+fn a_church_screen_reaches_the_outputs_only_if_the_church_wants_it() {
+    use po_design::church::{ChurchProfile, ChurchScreen, ChurchView};
+    let hub = hub();
+    let church = serde_json::json!({ "name": "Église de l'Exemple", "socials": { "phone": "+000 00 000 0001" } });
+    let mut profile = ChurchProfile::from_settings(Some(&church));
+    let view = |profile: &ChurchProfile| {
+        Some(Arc::new(ChurchView { screen: ChurchScreen::Contacts, profile: profile.clone() }))
+    };
+    // Une image au direct porte son nom comme référence : il ne doit pas s'écrire sur les sorties.
+    let image = Slide::new("", "Contacts", SlideSource::Custom);
+    hub.update(Some(image), Context { church: view(&profile), ..Context::default() });
+    let late = Duration::from_secs(5);
+    let at = |kind| {
+        let program = hub.program();
+        hub.layout_at(&program, kind, 1920.0, 1080.0, program.at + late).0
+    };
+    assert!(at(ScreenKind::Subtitles).items.is_empty(), "par défaut, rien de nouveau sur les sorties");
+    assert!(at(ScreenKind::FullFrame).items.is_empty());
+
+    profile.on_outputs = true;
+    let context = Context { church: view(&profile), ..Context::default() };
+    hub.update(None, context.clone());
+    let shown = |list: &DisplayList| list.text_lines().map(|l| l.text.clone()).collect::<Vec<_>>().join(" | ");
+    let strip = at(ScreenKind::Subtitles);
+    assert!(shown(&strip).contains("+000 00 000 0001"), "{}", shown(&strip));
+    assert!(strip.stage[1] > 700.0, "une carte en bas de l'image : {:?}", strip.stage);
+    let panel = at(ScreenKind::FullFrame);
+    assert!(shown(&panel).contains("Nous contacter") && panel.background == Rgba::TRANSPARENT);
+    // Avec des sous-titres en plein écran, l'écran de l'église l'est aussi.
+    hub.update(None, Context { church_full: true, ..context.clone() });
+    assert!(shown(&at(ScreenKind::Subtitles)).contains("Nous contacter"));
+    // Le texte masqué (B) masque aussi l'écran de l'église.
+    hub.update(None, Context { hidden: true, ..context });
+    assert!(at(ScreenKind::Subtitles).items.is_empty());
+}
