@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use po_design::church::{ChurchProfile, ChurchScreen};
 use po_design::full_frame::FullFrame;
 use po_design::graphics::{SubtitleLook, SubtitleStyle};
 use po_design::library::DesignBody;
@@ -35,6 +36,10 @@ pub enum SettingsAction {
     CancelRestore,
     /// Fermer Project-On (pour que la restauration se fasse).
     Quit,
+    /// Projeter un écran de l'église avec ce profil (celui de l'aperçu, même pas encore enregistré).
+    ProjectChurch(ChurchScreen, Box<ChurchProfile>),
+    /// Retirer l'écran de l'église : le direct d'avant revient.
+    ReturnLive,
     /// Projeter les photos de l'église en diaporama.
     ShowPhotos(Vec<String>),
     /// Relire la liste des scènes d'OBS.
@@ -160,7 +165,7 @@ impl Tab {
             Tab::Projection => "le texte, le fond, les transitions et l'écran de la salle",
             Tab::Slides => "le découpage des longs textes et des strophes",
             Tab::Dressing => "le style, la police et les couleurs des sous-titres et du plein cadre (Web, NDI, HDMI)",
-            Tab::Church => "le nom, le logo, le pasteur, les réseaux et les photos",
+            Tab::Church => "le logo, les réseaux, les contacts, et les projeter",
             Tab::Outputs => "la couleur de clé, la taille et la position du texte",
             Tab::Obs => "la scène suit le direct et le masquage",
             Tab::Shortcuts => "les touches de la régie",
@@ -174,7 +179,7 @@ impl Tab {
             Tab::Projection => Icon::Monitor,
             Tab::Slides => Icon::Presentation,
             Tab::Dressing => Icon::SwatchBook,
-            Tab::Church => Icon::Image,
+            Tab::Church => Icon::Church,
             Tab::Outputs => Icon::Cast,
             Tab::Obs => Icon::ListVideo,
             Tab::Shortcuts => Icon::Play,
@@ -193,6 +198,8 @@ pub struct Dressing {
 /// L'aperçu de la projection, puis celui des sous-titres.
 const PREVIEW_ROOM: &str = "reglages";
 const PREVIEW_SUBTITLES: &str = "habillage-sous-titres";
+const PREVIEW_CHURCH: &str = "eglise-salle";
+const PREVIEW_CHURCH_OUTPUT: &str = "eglise-sorties";
 const PREVIEW_FULL: &str = "habillage-plein-cadre";
 
 /// La page : un brouillon des réglages, enregistré d'un clic.
@@ -211,6 +218,9 @@ pub struct SettingsView {
     pub screens: Vec<String>,
     /// La galerie des photos de l'église (et les vignettes de toutes les images de la page).
     pub gallery: crate::gallery::Gallery,
+    /// L'écran de l'église montré dans l'aperçu, et celui qui est au direct (donné par la régie).
+    pub church_screen: ChurchScreen,
+    pub church_live: Option<ChurchScreen>,
     /// Le pilotage d'OBS : état, scènes, dernier message.
     pub obs: (crate::obs::ObsState, Vec<String>, String),
     /// La scène où créer la source « Project-On ».
@@ -600,8 +610,11 @@ impl SettingsView {
             self.preview_sent = wanted;
             let _ = previews.jobs.send((missing, crate::designs::sample_slide()));
         }
-        let [w, h] = crate::designs::PREVIEW_SIZE;
         while let Ok((id, key, pixels)) = previews.done.try_recv() {
+            let [w, h] = match id.as_str() {
+                PREVIEW_CHURCH | PREVIEW_CHURCH_OUTPUT => crate::designs::CHURCH_PREVIEW_SIZE,
+                _ => crate::designs::PREVIEW_SIZE,
+            };
             if pixels.len() != (w * h * 4) as usize {
                 continue;
             }
@@ -639,6 +652,28 @@ impl SettingsView {
                 (PREVIEW_FULL, PreviewBody::FullFrame(full)),
             ],
         );
+    }
+
+    /// L'aperçu de l'écran de l'église choisi, avec le brouillon : dans la salle, et sur les sorties
+    /// si l'église l'y montre.
+    fn refresh_church_preview(&mut self, ctx: &egui::Context, current: &Settings) {
+        let settings = self.draft.as_ref().unwrap_or(current);
+        let church = settings.other.get("church").cloned().unwrap_or(Value::Null);
+        let outputs = ChurchProfile::from_settings(Some(&church)).on_outputs;
+        // Les sous-titres « Plein écran transparent » : l'écran de l'église est en plein écran aussi.
+        let tuning = Tunings::from_section(settings.other.get(SECTION_3)).subtitles;
+        let full = self
+            .dressing
+            .as_ref()
+            .is_some_and(|d| tuning.apply_subtitles(&d.subtitles.1).look == SubtitleLook::FullScreen);
+        let screen = self.church_screen.names().0;
+        let body = |place| PreviewBody::Church(crate::designs::ChurchPreview { screen, church: church.clone(), place });
+        let mut wanted = vec![(PREVIEW_CHURCH, body(crate::designs::ChurchPlace::Room))];
+        if outputs {
+            let place = if full { crate::designs::ChurchPlace::Panel } else { crate::designs::ChurchPlace::Strip };
+            wanted.push((PREVIEW_CHURCH_OUTPUT, body(place)));
+        }
+        self.want_previews(ctx, wanted);
     }
 
     /// Les fonds fournis (16:9), à côté des polices : photos, puis symboles, puis couleurs.
@@ -681,6 +716,9 @@ impl SettingsView {
         };
         if self.tab == Tab::Dressing {
             self.refresh_dressing_previews(ui.ctx(), current);
+        }
+        if self.tab == Tab::Church {
+            self.refresh_church_preview(ui.ctx(), current);
         }
         let draft = self.draft.get_or_insert_with(|| current.clone());
         let families = self.families.clone();
@@ -755,6 +793,14 @@ impl SettingsView {
                                 dressing_tab(ui, draft, &families, self.dressing.as_ref(), &self.preview_textures)
                             }
                             Tab::Church => {
+                                church_projection(
+                                    ui,
+                                    draft,
+                                    &mut self.church_screen,
+                                    self.church_live,
+                                    &self.preview_textures,
+                                    &mut actions,
+                                );
                                 church_profile(ui, draft, &families, &mut self.gallery, &mut actions);
                             }
                             Tab::Outputs => outputs_tab(ui, draft, &screens),
@@ -1691,8 +1737,147 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32) -
     changed
 }
 
-/// Le profil de l'église (section `church` des réglages, au format de la 2.x) : il sert aux
-/// écrans d'accueil, de l'orateur du jour et des réseaux sociaux, et aux images de citation.
+/// Une image de l'église (logo, portrait, fond) : celle qu'on choisit est copiée dans les données de
+/// Project-On, elle reste utilisable si l'original est déplacé ou sur une clé USB.
+fn church_image(ui: &mut Ui, gallery: &mut crate::gallery::Gallery, label: &str, value: &mut String, fit: bool) {
+    if image_field(ui, gallery, label, value, fit) && !value.is_empty() {
+        let folder = gallery.folder.as_ref().and_then(|f| f.parent()).map(|f| f.join("images"));
+        let copied = crate::gallery::copy_photo(std::path::Path::new(value.as_str()), folder.as_deref());
+        *value = copied.to_string_lossy().to_string();
+    }
+}
+
+/// Église, en tête : choisir un écran (logo, accueil, réseaux, contacts, orateur), le voir comme
+/// l'assemblée le verra, et le projeter d'un clic. Rien ne passe au direct sans ce clic.
+fn church_projection(
+    ui: &mut Ui,
+    draft: &mut Settings,
+    screen: &mut ChurchScreen,
+    live: Option<ChurchScreen>,
+    previews: &HashMap<String, egui::TextureHandle>,
+    actions: &mut Vec<SettingsAction>,
+) {
+    let saved = ChurchProfile::from_settings(draft.other.get("church"));
+    let mut on_outputs = saved.on_outputs;
+    group(
+        ui,
+        "Projeter",
+        "Choisissez un écran, regardez-le, projetez-le. Le texte au direct est gardé et revient d'un clic.",
+        |ui| {
+            let options = ChurchScreen::ALL.map(|s| (s, s.names().1));
+            // Une page étroite : une liste déroulante, la rangée d'onglets n'y tiendrait pas.
+            if ui.available_width() < 350.0 {
+                egui::ComboBox::from_id_salt("ecran-eglise").selected_text(screen.names().1).show_ui(ui, |ui| {
+                    for (value, label) in options {
+                        ui.selectable_value(screen, value, label);
+                    }
+                });
+            } else {
+                widgets::segmented(ui, screen, &options);
+            }
+            ui.add_space(8.0);
+            preview_image(ui, previews.get(PREVIEW_CHURCH), 480.0);
+            ui.add_space(8.0);
+            let missing = saved.missing(*screen);
+            ui.horizontal_wrapped(|ui| {
+                let label = format!("Projeter : {}", screen.names().1);
+                let project = widgets::button_at(
+                    ui,
+                    widgets::Size::Normal,
+                    Some(Icon::Cast),
+                    &label,
+                    Tone::Primary(ACCENT),
+                    missing.is_none(),
+                );
+                if project.clicked() {
+                    actions.push(SettingsAction::ProjectChurch(*screen, Box::new(saved.clone())));
+                }
+                if live.is_some() && widgets::button(ui, None, "Retirer de l'écran", Tone::Danger).clicked() {
+                    actions.push(SettingsAction::ReturnLive);
+                }
+                match (missing, live) {
+                    (_, Some(live)) => {
+                        widgets::status_pill(ui, &format!("Au direct : {}", live.names().1), PGM);
+                    }
+                    (Some(what), None) => {
+                        ui.label(RichText::new(what).font(regular(11.5)).color(WARN));
+                    }
+                    (None, None) => {
+                        let action = match *screen {
+                            ChurchScreen::Logo => "church_logo",
+                            ChurchScreen::Welcome => "welcome",
+                            ChurchScreen::Socials => "socials",
+                            ChurchScreen::Contacts => "church_contacts",
+                            ChurchScreen::Speaker => "pastor",
+                        };
+                        let shortcuts = crate::shortcuts::Shortcuts::from_settings(draft.other.get("shortcuts"));
+                        let key = ACTIONS.iter().find(|a| a.1 == action).map_or("", |a| shortcuts.text(a.0));
+                        if !key.is_empty() {
+                            widgets::key_cap(ui, &key.replace("Shift", "Maj"));
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            row(ui, "Sorties Web, NDI et HDMI", |ui| {
+                ui.checkbox(&mut on_outputs, "Montrer aussi cet écran, à la place des sous-titres");
+            });
+            if on_outputs {
+                preview_image(ui, previews.get(PREVIEW_CHURCH_OUTPUT), 360.0);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Seulement pendant que l'écran est projeté ; les sous-titres reviennent avec le texte.",
+                    )
+                    .font(regular(11.5))
+                    .color(FAINT),
+                );
+            }
+        },
+    );
+    if on_outputs != saved.on_outputs {
+        set_church(draft, |p| p.on_outputs = on_outputs);
+    }
+}
+
+/// Change le profil de l'église du brouillon.
+fn set_church(draft: &mut Settings, change: impl FnOnce(&mut ChurchProfile)) {
+    let mut p = ChurchProfile::from_draft(draft.other.get("church"));
+    change(&mut p);
+    let section = draft.other.entry("church".to_string()).or_insert_with(|| json!({}));
+    if !section.is_object() {
+        *section = json!({});
+    }
+    if let Some(map) = section.as_object_mut() {
+        p.write_into(map);
+    }
+}
+
+/// Les champs de ces comptes (réseaux ou contacts).
+fn social_fields(ui: &mut Ui, p: &mut ChurchProfile, keys: &[&str]) {
+    for platform in keys.iter().filter_map(|k| po_design::church::platform(k)) {
+        let mut value = p.social(platform.key).unwrap_or("").to_string();
+        if field(ui, platform.label, &mut value, platform.placeholder, 320.0) {
+            p.set_social(platform.key, &value);
+        }
+    }
+}
+
+/// Le compte vers lequel pointe un QR code, parmi ceux que l'église a remplis.
+fn qr_choice(ui: &mut Ui, label: &str, id: &str, p: &ChurchProfile, keys: &[&str], value: &mut String) {
+    row(ui, label, |ui| {
+        let shown = po_design::church::platform(value).map_or("Aucun", |q| q.label);
+        egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(value, String::new(), "Aucun");
+            for (platform, _) in p.items_of(keys) {
+                ui.selectable_value(value, platform.key.to_string(), platform.label);
+            }
+        });
+    });
+}
+
+/// Le profil de l'église (section `church` des réglages, au format de la 2.x) : il sert à ses
+/// écrans (logo, accueil, réseaux, contacts, orateur du jour) et aux images de citation.
 fn church_profile(
     ui: &mut Ui,
     draft: &mut Settings,
@@ -1700,19 +1885,16 @@ fn church_profile(
     gallery: &mut crate::gallery::Gallery,
     actions: &mut Vec<SettingsAction>,
 ) {
-    use po_design::church::{ChurchBackground, ChurchProfile, SOCIAL_PLATFORMS};
-    let mut p = ChurchProfile::from_settings(draft.other.get("church"));
+    use po_design::church::{ChurchBackground, NETWORK_KEYS, SOCIAL_PLATFORMS};
+    let mut p = ChurchProfile::from_draft(draft.other.get("church"));
     let before = p.clone();
-    group(ui, "Identité", "Le nom, le logo et les couleurs de l'église, sur ses écrans et ses images.", |ui| {
-        field(ui, "Nom de l'église", &mut p.name, "Assemblée de…", 360.0);
-        field(ui, "Titre d'accueil", &mut p.welcome_title, "Bienvenue", 240.0);
-        field(ui, "Devise ou verset", &mut p.motto, "", 480.0);
-        row(ui, "Horaires des cultes (un par ligne)", |ui| {
-            let width = ui.available_width().min(360.0);
-            ui.add(egui::TextEdit::multiline(&mut p.service_times).desired_rows(3).desired_width(width));
+    group(ui, "Identité", "Le logo, le nom et les couleurs de l'église, sur ses écrans et ses images.", |ui| {
+        church_image(ui, gallery, "Logo", &mut p.logo, true);
+        row(ui, "Logo sombre", |ui| {
+            ui.checkbox(&mut p.logo_plate, "Poser le logo sur une plaque blanche");
         });
-        field(ui, "Contact (adresse)", &mut p.contact, "", 480.0);
-        image_field(ui, gallery, "Logo", &mut p.logo, true);
+        field(ui, "Nom de l'église", &mut p.name, "Assemblée de…", 360.0);
+        field(ui, "Devise ou verset", &mut p.motto, "", 480.0);
         row(ui, "Couleurs (fond, accent, texte)", |ui| {
             rgba_edit(ui, &mut p.primary_color);
             rgba_edit(ui, &mut p.accent_color);
@@ -1731,7 +1913,43 @@ fn church_profile(
             );
         });
     });
-    group(ui, "Écrans de l'église", "Le fond de l'accueil, de l'orateur du jour et des réseaux sociaux.", |ui| {
+    group(ui, "Contacts", "L'écran « Contacts » (Ctrl+Maj+A) : ce qui est vide n'y paraît pas.", |ui| {
+        field(ui, "Adresse", &mut p.contact, "12, avenue…, quartier, ville", 480.0);
+        social_fields(ui, &mut p, &po_design::church::CONTACT_KEYS);
+        row(ui, "Horaires des cultes (un par ligne)", |ui| {
+            let width = ui.available_width().min(360.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut p.service_times)
+                    .hint_text("Dimanche : 9H30")
+                    .desired_rows(3)
+                    .desired_width(width),
+            );
+        });
+        let mut qr = p.contact_qr.clone();
+        qr_choice(ui, "QR code des contacts vers", "qr-contacts", &p, &po_design::church::CONTACT_KEYS, &mut qr);
+        p.contact_qr = qr;
+    });
+    group(
+        ui,
+        "Réseaux sociaux",
+        "L'écran « Réseaux sociaux » (Ctrl+Maj+R), l'accueil et les images de citation. WhatsApp et le site viennent des contacts.",
+        |ui| {
+            let networks: Vec<&str> =
+                NETWORK_KEYS.into_iter().filter(|k| !po_design::church::CONTACT_KEYS.contains(k)).collect();
+            social_fields(ui, &mut p, &networks);
+            let mut qr = p.qr_target.clone();
+            qr_choice(ui, "QR code vers", "qr-eglise", &p, &SOCIAL_PLATFORMS.map(|q| q.key), &mut qr);
+            p.qr_target = qr;
+            row(ui, "Sur l'écran d'accueil", |ui| {
+                ui.checkbox(&mut p.show_socials_welcome, "Afficher les réseaux");
+            });
+            row(ui, "Sur les images de citation", |ui| {
+                ui.checkbox(&mut p.show_socials_quotes, "Afficher les réseaux");
+            });
+        },
+    );
+    group(ui, "Accueil et fond", "Le titre de l'accueil (Ctrl+Maj+W) et le fond de tous ces écrans.", |ui| {
+        field(ui, "Titre d'accueil", &mut p.welcome_title, "Bienvenue", 240.0);
         row(ui, "Fond des écrans", |ui| {
             widgets::segmented(
                 ui,
@@ -1744,7 +1962,7 @@ fn church_profile(
             );
         });
         if p.background == ChurchBackground::Image {
-            image_field(ui, gallery, "Image de fond", &mut p.background_image, false);
+            church_image(ui, gallery, "Image de fond", &mut p.background_image, false);
             row(ui, "Assombrir l'image", |ui| {
                 ui.add(egui::Slider::new(&mut p.background_dim, 0..=85).suffix(" %"));
             });
@@ -1757,44 +1975,12 @@ fn church_profile(
         |ui| {
             field(ui, "Titre du pasteur", &mut p.pastor_title, "Pasteur", 200.0);
             field(ui, "Nom du pasteur", &mut p.pastor_name, "", 300.0);
-            image_field(ui, gallery, "Photo du pasteur (PNG sans fond)", &mut p.pastor_photo, true);
+            church_image(ui, gallery, "Photo du pasteur (PNG sans fond)", &mut p.pastor_photo, true);
             ui.add_space(6.0);
             field(ui, "Orateur invité : titre", &mut p.speaker_title, "Frère", 200.0);
             field(ui, "Orateur invité : nom (vide : le pasteur)", &mut p.speaker_name, "", 300.0);
-            image_field(ui, gallery, "Orateur invité : photo", &mut p.speaker_photo, true);
+            church_image(ui, gallery, "Orateur invité : photo", &mut p.speaker_photo, true);
             field(ui, "Message du jour", &mut p.speaker_message, "", 480.0);
-        },
-    );
-    group(
-        ui,
-        "Réseaux sociaux",
-        "Affichés sur l'écran d'accueil et les images de citation, avec un QR code.",
-        |ui| {
-            let mut socials: Vec<(String, String)> = Vec::new();
-            for platform in SOCIAL_PLATFORMS {
-                let mut value = p.social(platform.key).unwrap_or("").to_string();
-                field(ui, platform.label, &mut value, platform.placeholder, 320.0);
-                if !value.trim().is_empty() {
-                    socials.push((platform.key.to_string(), value.trim().to_string()));
-                }
-            }
-            p.socials = socials;
-            row(ui, "QR code vers", |ui| {
-                let shown = po_design::church::platform(&p.qr_target).map_or("Aucun", |q| q.label);
-                egui::ComboBox::from_id_salt("qr-eglise").selected_text(shown).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut p.qr_target, String::new(), "Aucun");
-                    for (k, _) in p.socials.clone() {
-                        let label = po_design::church::platform(&k).map_or(k.clone(), |q| q.label.to_string());
-                        ui.selectable_value(&mut p.qr_target, k, label);
-                    }
-                });
-            });
-            row(ui, "Sur l'écran d'accueil", |ui| {
-                ui.checkbox(&mut p.show_socials_welcome, "Afficher les réseaux");
-            });
-            row(ui, "Sur les images de citation", |ui| {
-                ui.checkbox(&mut p.show_socials_quotes, "Afficher les réseaux");
-            });
         },
     );
     group(
@@ -1810,13 +1996,7 @@ fn church_profile(
         },
     );
     if p != before {
-        let section = draft.other.entry("church".to_string()).or_insert_with(|| json!({}));
-        if !section.is_object() {
-            *section = json!({});
-        }
-        if let Some(map) = section.as_object_mut() {
-            p.write_into(map);
-        }
+        set_church(draft, |profile| *profile = p);
     }
 }
 

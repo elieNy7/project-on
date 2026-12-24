@@ -17,6 +17,7 @@ mod full_frame;
 pub mod graphics;
 pub mod identification;
 mod room;
+mod social_icons;
 pub mod transition;
 mod verse_card;
 

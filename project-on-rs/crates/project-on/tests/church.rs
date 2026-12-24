@@ -204,3 +204,124 @@ fn the_church_photos_are_listed_projected_and_removed() {
     let draft = h.state_mut().app().settings_view.draft.clone().unwrap();
     assert_eq!(draft.other["church"]["photos"].as_array().unwrap().len(), 1);
 }
+
+/// Une église inventée, avec un logo fourni par Project-On (n'importe quelle image fait l'affaire).
+fn example_church() -> serde_json::Value {
+    json!({
+        "name": "Église de l'Exemple",
+        "logo": po_layout::bundled_backgrounds_dir().join("bg-ardoise_4x3.png").to_string_lossy(),
+        "socials": { "facebook": "@EgliseExemple" }
+    })
+}
+
+fn harness(dir: &Path, church: serde_json::Value) -> Harness<'static, Boot> {
+    let db = dir.join("project_on.db");
+    Database::open_and_initialize(&db, &InitOptions::default()).unwrap();
+    let mut settings = Settings::default();
+    settings.other.insert("church".into(), church);
+    let config = Config {
+        fonts_dir: po_layout::bundled_fonts_dir(),
+        locations: None,
+        database: Some(db),
+        settings,
+        windowed_projection: true,
+        web_port: None,
+    };
+    let mut h = Harness::builder()
+        .with_size([1600.0, 940.0])
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_ui_state(|ui, boot: &mut Boot| boot.ui(ui), Boot::new(config));
+    h.run_ok();
+    h
+}
+
+fn temp() -> tempfile::TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::tempdir_in(base).unwrap()
+}
+
+/// Tape un texte lettre par lettre dans un champ, comme au clavier.
+fn type_in(h: &mut Harness<'static, Boot>, label: &str, text: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_ok();
+    h.get_by_label(label).click();
+    h.run_ok();
+    for letter in text.chars() {
+        h.get_by_label(label).type_text(&letter.to_string());
+        h.run_ok();
+    }
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    h.run_ok();
+}
+
+#[test]
+fn contacts_are_typed_seen_and_projected_from_the_settings() {
+    use po_design::church::ChurchScreen;
+    let dir = temp();
+    let mut h = harness(dir.path(), example_church());
+    h.get_by_label("Réglages").click();
+    h.run_ok();
+    h.get_by_label("Réglages · Église").click();
+    h.run_ok();
+
+    // Les espaces se gardent, même tapés un à un.
+    type_in(&mut h, "Champ : Adresse", "12, avenue du Modèle");
+    type_in(&mut h, "Champ : Téléphone", "+000 00 01");
+    let draft = h.state_mut().app().settings_view.draft.clone().unwrap();
+    assert_eq!(draft.other["church"]["contact"], "12, avenue du Modèle");
+    assert_eq!(draft.other["church"]["socials"]["phone"], "+000 00 01");
+    assert_eq!(draft.other["church"]["socials"]["facebook"], "@EgliseExemple");
+
+    // « Projeter » montre ce que l'aperçu montre, même avant d'enregistrer.
+    h.get_all_by_label("Contacts").next().unwrap().scroll_to_me();
+    h.run_ok();
+    h.get_all_by_label("Contacts").next().unwrap().click();
+    h.run_ok();
+    h.get_by_label("Projeter : Contacts").click();
+    h.run_ok();
+    assert!(live_image(h.state_mut().app()).contains("contacts-"));
+    let view = h.state_mut().app().church_live().unwrap().clone();
+    assert_eq!((view.screen, view.profile.contact.as_str()), (ChurchScreen::Contacts, "12, avenue du Modèle"));
+    assert!(!view.profile.on_outputs);
+    assert!(h.state_mut().app().settings.other["church"].get("contact").is_none(), "rien d'enregistré sans le dire");
+
+    // « Retirer de l'écran » rend le direct d'avant (ici : rien).
+    h.get_by_label("Retirer de l'écran").click();
+    h.run_ok();
+    assert!(h.state_mut().app().live.is_none());
+    assert!(h.state_mut().app().church_live().is_none());
+}
+
+#[test]
+fn the_logo_and_the_contacts_have_their_keys_and_reach_the_outputs_when_asked() {
+    let dir = temp();
+    let mut church = example_church();
+    church["contact"] = json!("12, avenue du Modèle");
+    let mut h = harness(dir.path(), church);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+    h.run_ok();
+    assert!(live_image(h.state_mut().app()).contains("logo-"));
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    h.run_ok();
+    assert!(live_image(h.state_mut().app()).contains("contacts-"));
+    // Les sorties : rien par défaut ; la carte de l'église quand elle l'a choisi.
+    let shown = |h: &mut Harness<'static, Boot>| {
+        let hub = h.state_mut().app().hub.clone();
+        let program = hub.program();
+        let later = program.at + std::time::Duration::from_secs(5);
+        [po_web::ScreenKind::Subtitles, po_web::ScreenKind::FullFrame]
+            .map(|kind| hub.layout_at(&program, kind, 1920.0, 1080.0, later).0.text_lines().count())
+    };
+    assert_eq!(shown(&mut h), [0, 0]);
+    h.state_mut().app().settings.other["church"]["on_outputs"] = json!(true);
+    h.state_mut().app().show_church(project_on::media::ChurchScreen::Contacts);
+    h.run_ok();
+    assert!(shown(&mut h).iter().all(|n| *n > 0), "{:?}", shown(&mut h));
+    // Une image de citation n'est pas un écran de l'église.
+    let png = std::fs::read(live_image(h.state_mut().app())).unwrap();
+    assert!(h.state_mut().app().project_image(&png, "citation", "Citation"));
+    h.run_ok();
+    assert!(h.state_mut().app().church_live().is_none());
+}

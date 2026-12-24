@@ -9,6 +9,7 @@ use std::path::Path;
 
 use egui::{RichText, Ui, vec2};
 use po_design::SlideSource;
+pub use po_design::church::ChurchScreen;
 use po_program::{Cue, Entry};
 
 use crate::icons::Icon;
@@ -153,25 +154,6 @@ pub enum MediaAction {
     Quote,
 }
 
-/// Un écran de l'église.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChurchScreen {
-    Welcome,
-    Speaker,
-    Socials,
-}
-
-impl ChurchScreen {
-    /// (nom du fichier, libellé).
-    pub fn names(self) -> (&'static str, &'static str) {
-        match self {
-            ChurchScreen::Welcome => ("accueil", "Accueil"),
-            ChurchScreen::Speaker => ("orateur-du-jour", "Orateur du jour"),
-            ChurchScreen::Socials => ("reseaux-sociaux", "Réseaux sociaux"),
-        }
-    }
-}
-
 /// La page Médias.
 #[derive(Debug, Clone, Default)]
 pub struct MediaView {
@@ -226,6 +208,10 @@ impl MediaView {
                 MediaAction::Announce(Tab::Countdown),
             ),
             (
+                Card { icon: Icon::Star, title: "Logo", text: "Le logo de l'église, en grand.", key: "Ctrl+Maj+L" },
+                MediaAction::Church(ChurchScreen::Logo),
+            ),
+            (
                 Card {
                     icon: Icon::Church,
                     title: "Accueil",
@@ -254,6 +240,15 @@ impl MediaView {
             ),
             (
                 Card {
+                    icon: Icon::Info,
+                    title: "Contacts",
+                    text: "L'adresse, le téléphone et l'e-mail.",
+                    key: "Ctrl+Maj+A",
+                },
+                MediaAction::Church(ChurchScreen::Contacts),
+            ),
+            (
+                Card {
                     icon: Icon::Image,
                     title: "Image de citation",
                     text: "Le texte au direct en image, pour les réseaux.",
@@ -279,9 +274,11 @@ impl MediaView {
         });
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Le nom, le logo, les horaires, l'orateur et les réseaux se règlent dans Réglages → Église.")
-                .font(regular(11.5))
-                .color(FAINT),
+            RichText::new(
+                "Le logo, les réseaux, les contacts, les horaires et l'orateur se règlent dans Réglages → Église.",
+            )
+            .font(regular(11.5))
+            .color(FAINT),
         );
         ui.add_space(14.0);
         widgets::heading(ui, "Diaporama d'un dossier", "Ses images et ses vidéos défilent au direct, en boucle.");

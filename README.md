@@ -30,7 +30,7 @@ graphique). Le code est dans [`project-on-rs/`](project-on-rs/README.md). La 2.8
 - **Playlist et déroulé du culte** — glisser-déposer, sections avec heures prévues, avance ou retard en direct ; PowerPoint, images et vidéos.
 - **Designs** — une bibliothèque de slides et de sous-titres ; le design de sous-titres choisi sert au Web, à NDI et au HDMI, avec un modèle « Plein écran transparent » pour les scènes de Pgraphics.
 - **Sorties** — projection plein écran, sous-titres sur écran Web, NDI transparent, HDMI sur fond de clé pour ATEM ou Roland, pilotage d'OBS.
-- **L'église** — écran d'accueil, orateur du jour, réseaux sociaux avec QR code, images de citation (Ctrl+Maj+I), galerie de photos.
+- **L'église** — logo, écran d'accueil, réseaux sociaux et contacts avec QR code (à projeter depuis Réglages → Église, Médias ou un raccourci), orateur du jour, images de citation (Ctrl+Maj+I), galerie de photos.
 - **Fiabilité** — reprise après une coupure de courant, contrôle avant culte, sauvegardes et restauration, mise à jour intégrée.
 
 ## ⬇️ Installation (Windows)

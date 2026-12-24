@@ -673,6 +673,8 @@ impl App {
                             own(K::Welcome),
                             own(K::Pastor),
                             own(K::Socials),
+                            own(K::Logo),
+                            own(K::Contacts),
                             own(K::Quote),
                         ],
                     ),

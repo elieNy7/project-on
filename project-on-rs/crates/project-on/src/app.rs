@@ -4,11 +4,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Key, Margin, RichText, Sense, Ui, vec2};
 use po_db::{Database, Mode};
+use po_design::church::{ChurchProfile, ChurchScreen, ChurchView};
 use po_design::library::{Design, DesignBody};
 use po_design::{AnimationKind, RoomDesign};
 use po_layout::Slide;
@@ -184,6 +186,8 @@ pub struct App {
     pub countdown: Option<Countdown>,
     /// Le direct (et s'il était masqué) qu'une annonce ou un écran de l'église a interrompu.
     interrupted: Option<(Option<Shown>, bool)>,
+    /// L'écran de l'église au direct, pour les sorties Web, NDI et HDMI.
+    church_live: Option<Arc<ChurchView>>,
     /// Les textes passés récemment au direct.
     pub recents: Recents,
     /// Combien de slides donne chaque texte des bibliothèques.
@@ -322,6 +326,7 @@ impl App {
             notice: NoticeWindow::default(),
             countdown: None,
             interrupted: None,
+            church_live: None,
             recents: Recents::default(),
             slide_counts: Default::default(),
             on_air: None,
@@ -1214,30 +1219,44 @@ impl App {
 
     /// Projette un écran de l'église : rendu en image (aux couleurs et au profil de l'église), puis
     /// mis au direct comme une image, comme la 2.8.
-    pub fn show_church(&mut self, screen: crate::media::ChurchScreen) {
-        use crate::media::ChurchScreen;
-        let profile = po_design::church::ChurchProfile::from_settings(self.settings.other.get("church"));
+    pub fn show_church(&mut self, screen: ChurchScreen) {
+        let profile = ChurchProfile::from_settings(self.settings.other.get("church"));
+        self.project_church(screen, profile);
+    }
+
+    /// Projette un écran de l'église avec ce profil (celui des réglages, ou le brouillon de la page
+    /// Réglages : l'opérateur projette ce qu'il voit dans l'aperçu).
+    pub fn project_church(&mut self, screen: ChurchScreen, profile: ChurchProfile) {
         let (file, default_label) = screen.names();
         let label = match screen {
-            ChurchScreen::Welcome if !profile.name.is_empty() => profile.name.clone(),
+            ChurchScreen::Welcome | ChurchScreen::Logo if !profile.name.is_empty() => profile.name.clone(),
             ChurchScreen::Speaker if !profile.speaker_label().is_empty() => profile.speaker_label(),
             _ => default_label.to_string(),
         };
         let (w, h) = (1920, 1080);
-        let png = self.hub.render_png(w, h, |fonts| match screen {
-            ChurchScreen::Welcome => po_layout::church::layout_welcome(fonts, &profile, w as f32, h as f32),
-            ChurchScreen::Speaker => po_layout::church::layout_speaker(fonts, &profile, w as f32, h as f32),
-            ChurchScreen::Socials => po_layout::church::layout_socials(fonts, &profile, w as f32, h as f32),
-        });
+        let png = self
+            .hub
+            .render_png(w, h, |fonts| po_layout::church::layout_screen(fonts, &profile, screen, w as f32, h as f32));
         match png {
-            Ok(png) => self.project_image(&png, file, &label),
+            Ok(png) => {
+                if self.project_image(&png, file, &label) {
+                    self.church_live = Some(Arc::new(ChurchView { screen, profile }));
+                }
+            }
             Err(e) => self.status = format!("Écran de l'église impossible : {e}"),
         }
     }
 
+    /// L'écran de l'église au direct, s'il y en a un.
+    pub fn church_live(&self) -> Option<&Arc<ChurchView>> {
+        let on_air = self.live.as_ref().is_some_and(|l| l.origin == Origin::Church);
+        self.church_live.as_ref().filter(|_| on_air)
+    }
+
     /// Met au direct une image rendue (écran de l'église, image de citation), comme une image de la
-    /// playlist. `file` : le début du nom du fichier gardé dans les données.
-    pub fn project_image(&mut self, png: &[u8], file: &str, label: &str) {
+    /// playlist. `file` : le début du nom du fichier gardé dans les données. Rend faux si l'image n'a
+    /// pas pu passer au direct.
+    pub fn project_image(&mut self, png: &[u8], file: &str, label: &str) -> bool {
         let label = label.to_string();
         // Un nom propre à chaque rendu : une image déjà chargée ne masque jamais la nouvelle.
         let dir = self
@@ -1260,21 +1279,23 @@ impl App {
         }
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, png)) {
             self.status = format!("Écran de l'église impossible : {e}");
-            return;
+            return false;
         }
         let media = crate::media::Media { name: label.clone(), path: path.to_string_lossy().to_string(), seconds: 0 };
         let Some(program) = crate::media::cue(&[media], &label).and_then(|c| Program::from_cue(&c, &self.split)) else {
-            return;
+            return false;
         };
         self.interrupt();
+        self.church_live = None;
         self.live = Some(Shown { program, origin: Origin::Church, items: Vec::new() });
         self.render(Target::Live);
         self.status = format!("Au direct : {label}");
+        true
     }
 
     /// Ouvre l'image de citation avec le slide au direct (sinon celui de l'Aperçu).
     pub fn open_quote(&mut self) {
-        let profile = po_design::church::ChurchProfile::from_settings(self.settings.other.get("church"));
+        let profile = ChurchProfile::from_settings(self.settings.other.get("church"));
         let slide = self.live.as_ref().or(self.preview.as_ref()).map(|s| s.program.slide());
         let (text, reference) = slide.map(|s| (s.text, s.reference)).unwrap_or_default();
         self.quote.open_with(&text, &reference, &profile);
@@ -1284,7 +1305,7 @@ impl App {
         if !self.quote.open {
             return;
         }
-        let profile = po_design::church::ChurchProfile::from_settings(self.settings.other.get("church"));
+        let profile = ChurchProfile::from_settings(self.settings.other.get("church"));
         let hub = self.hub.clone();
         let actions = self
             .quote
@@ -1379,22 +1400,26 @@ impl App {
         }
     }
 
-    /// L'écran d'accueil de l'église, dessiné à la taille de la projection quand il sert d'écran de
-    /// repos.
+    /// L'écran de l'église (accueil ou logo), dessiné à la taille de la projection quand il sert
+    /// d'écran de repos.
     fn prepare_welcome(&mut self) {
-        if self.local_projection.idle != crate::projector::Idle::Welcome || !self.projecting() {
+        let screen = match self.local_projection.idle {
+            crate::projector::Idle::Welcome => ChurchScreen::Welcome,
+            crate::projector::Idle::Logo => ChurchScreen::Logo,
+            _ => return,
+        };
+        if !self.projecting() {
             return;
         }
         let size = self.render_size();
         if self.welcome.as_ref().is_some_and(|(s, _)| *s == size) {
             return;
         }
-        let profile = po_design::church::ChurchProfile::from_settings(self.settings.other.get("church"));
+        let profile = ChurchProfile::from_settings(self.settings.other.get("church"));
         let (w, h) = size;
-        match self
-            .hub
-            .render_list_rgba(w, h, |fonts| po_layout::church::layout_welcome(fonts, &profile, w as f32, h as f32))
-        {
+        match self.hub.render_list_rgba(w, h, |fonts| {
+            po_layout::church::layout_screen(fonts, &profile, screen, w as f32, h as f32)
+        }) {
             Ok(rgba) => {
                 let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
                 let texture = self.ctx.load_texture("projection-accueil", image, egui::TextureOptions::LINEAR);
@@ -2133,9 +2158,11 @@ impl App {
                     self.preflight_open = true;
                 }
                 Key2::History => self.history_open = !self.history_open,
-                Key2::Welcome => self.show_church(crate::media::ChurchScreen::Welcome),
-                Key2::Pastor => self.show_church(crate::media::ChurchScreen::Speaker),
-                Key2::Socials => self.show_church(crate::media::ChurchScreen::Socials),
+                Key2::Welcome => self.show_church(ChurchScreen::Welcome),
+                Key2::Pastor => self.show_church(ChurchScreen::Speaker),
+                Key2::Socials => self.show_church(ChurchScreen::Socials),
+                Key2::Logo => self.show_church(ChurchScreen::Logo),
+                Key2::Contacts => self.show_church(ChurchScreen::Contacts),
                 Key2::Quote => self.open_quote(),
                 Key2::Message => self.notice.show_tab(crate::notice::Tab::Message),
                 Key2::Countdown => self.notice.show_tab(crate::notice::Tab::Countdown),
@@ -2625,7 +2652,15 @@ impl App {
         let subtitle = self.subtitles.current().map(|t| (self.subtitle_style(), t.to_string()));
         // Les sorties montrent les sous-titres, ou le plein cadre (avec leurs réglages de
         // Réglages → Habillage), masqués avec le texte (B).
-        let context = po_web::Context { hidden: self.live_stage.hidden(), subtitle, full: self.full_frame.clone() };
+        // Un écran de l'église au direct : elles le montrent si l'église l'a choisi.
+        let church = self.church_live().cloned();
+        let context = po_web::Context {
+            hidden: self.live_stage.hidden(),
+            subtitle,
+            full: self.full_frame.clone(),
+            church,
+            church_full: self.subtitle_style().look == po_design::graphics::SubtitleLook::FullScreen,
+        };
         self.hub.update(self.taken.take(), context);
         // OBS passe à la scène du direct, ou à celle du texte masqué.
         self.obs.notify_live(self.live.is_some(), self.live_stage.hidden());
@@ -2684,6 +2719,7 @@ impl App {
             self.settings_view.dressing = Some(crate::settings_page::Dressing {
                 subtitles: (self.subtitles.name.clone(), self.subtitles.style.clone()),
             });
+            self.settings_view.church_live = self.church_live().map(|v| v.screen);
             let current = self.settings.clone();
             for action in self.settings_view.ui(ui, &current) {
                 match action {
@@ -2703,6 +2739,10 @@ impl App {
                         self.settings_view.pending_restore = None;
                         self.status = "Restauration annulée".into();
                     }
+                    crate::settings_page::SettingsAction::ProjectChurch(screen, profile) => {
+                        self.project_church(screen, *profile);
+                    }
+                    crate::settings_page::SettingsAction::ReturnLive => self.return_live(),
                     crate::settings_page::SettingsAction::ShowPhotos(photos) => {
                         let medias = photos
                             .iter()
