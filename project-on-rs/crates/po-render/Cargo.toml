@@ -1,0 +1,21 @@
+[package]
+name = "po-render"
+description = "Project-On : le dessin d'une liste d'affichage en image (NDI, HDMI, aperçus, captures)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+po-layout.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+cosmic-text.workspace = true
+serde_json.workspace = true
+tiny-skia.workspace = true
+swash = "0.2.10"
+
+[dev-dependencies]
+po-design.workspace = true
+
+[lints]
+workspace = true
