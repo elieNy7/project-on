@@ -516,6 +516,7 @@ fn servir(db_path: &Path, port: u16) -> Result<()> {
         let context = po_web::Context {
             hidden: i % 7 == 6,
             subtitle: Some((SubtitleStyle::new(look), paragraphs[i % paragraphs.len()].clone())),
+            ..Default::default()
         };
         hub.update(Some(slide(i)), context);
         std::thread::sleep(Duration::from_secs(4));
@@ -617,7 +618,10 @@ fn capture_web(db_path: &Path, out_dir: &Path) -> Result<()> {
     let hub = po_web::Hub::new(project_on::worker::fonts_from(&fonts_dir()));
     let slide = Slide::new(paragraphs[2].clone(), "La Foi · §12", SlideSource::Sermon);
     let subtitle = po_design::graphics::SubtitleStyle::new(po_design::graphics::SubtitleLook::Translucent);
-    hub.update(Some(slide), po_web::Context { hidden: false, subtitle: Some((subtitle, paragraphs[2].clone())) });
+    hub.update(
+        Some(slide),
+        po_web::Context { hidden: false, subtitle: Some((subtitle, paragraphs[2].clone())), ..Default::default() },
+    );
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);
     let mut sheet = tiny_skia::Pixmap::new(w + 2 * gap, h + 2 * gap).ok_or("taille")?;
@@ -973,7 +977,7 @@ fn capture_site(db_path: &Path, out_dir: &Path) -> Result<()> {
     let subtitle = po_design::graphics::SubtitleStyle::new(po_design::graphics::SubtitleLook::BoxPerLine);
     hub.update(
         Some(Slide::new(text(15), reference(15), SlideSource::Bible)),
-        po_web::Context { hidden: false, subtitle: Some((subtitle, text(15))) },
+        po_web::Context { hidden: false, subtitle: Some((subtitle, text(15))), ..Default::default() },
     );
     let program = hub.program();
     let (w, h, gap) = (960u32, 540u32, 24u32);

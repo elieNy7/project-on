@@ -258,3 +258,26 @@ fn the_dressing_settings_restyle_the_subtitles() {
     h.run_ok();
     until(&mut h, |a| a.hub.program().context.subtitle.as_ref().is_some_and(|(s, _)| s.font == designed.font));
 }
+
+#[test]
+fn the_full_frame_dressing_goes_to_ndi_only_when_chosen() {
+    use po_design::full_frame::{FullFrame, KEY};
+    let mut h = harness();
+    h.get_by_label("Réglages").click();
+    h.run_ok();
+    h.get_by_label("Réglages · Habillage").click();
+    h.run_ok();
+    assert!(!h.state_mut().app().outputs.wanted().ndi_full, "les sous-titres, comme avant");
+    h.get_by_label("Le plein cadre").scroll_to_me();
+    h.run_ok();
+    h.get_by_label("Le plein cadre").click();
+    h.run_ok();
+    h.get_by_label("Enregistrer").click();
+    h.run_ok();
+    until(&mut h, |a| a.outputs.wanted().ndi_full);
+    let app = h.state_mut().app();
+    let saved = FullFrame::from_section(app.settings.other.get("refonte_3"));
+    assert_eq!(saved, FullFrame { ndi: true, ..FullFrame::default() });
+    assert!(app.settings.other["refonte_3"].get(KEY).is_some());
+    assert_eq!(app.hub.program().context.full, saved);
+}

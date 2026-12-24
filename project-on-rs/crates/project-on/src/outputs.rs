@@ -1,5 +1,5 @@
 //! Les sorties de diffusion rendues par Project-On : la source **NDI** « Project-On Diffusion »
-//! (les sous-titres, avec transparence) et les sorties **HDMI** (une fenêtre plein écran sur un
+//! (les sous-titres ou le plein cadre, avec transparence) et les sorties **HDMI** (une fenêtre plein écran sur un
 //! écran branché au mélangeur : les sous-titres sur une couleur de clé).
 //! Elles montrent ce que montrent les écrans Web du même genre (`po_web::Hub`), avec le même moteur
 //! de rendu. Le rendu se fait dans un fil à part, seulement quand l'image change.
@@ -16,6 +16,8 @@ use po_web::{Hub, ScreenKind};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Wanted {
     pub ndi: bool,
+    /// La source NDI montre le plein cadre (sinon les sous-titres).
+    pub ndi_full: bool,
     /// Les sorties HDMI : genre et taille.
     pub hdmi: Vec<(ScreenKind, (u32, u32))>,
     /// La couleur de clé des sorties HDMI (sous-titres).
@@ -157,7 +159,8 @@ fn render_loop(hub: &Hub, shared: &Mutex<Shared>, wake: &dyn Fn()) {
         }
         let mut next: Option<Duration> = None;
         if let Some(sender) = &ndi {
-            let (pixels, again) = hub.render_rgba(&current, ScreenKind::Subtitles, 1920, 1080, None, false);
+            let kind = if wanted.ndi_full { ScreenKind::FullFrame } else { ScreenKind::Subtitles };
+            let (pixels, again) = hub.render_rgba(&current, kind, 1920, 1080, None, false);
             if !pixels.is_empty() {
                 sender.send(Arc::new(po_ndi::Image::from_premultiplied_rgba(1920, 1080, &pixels)));
             }

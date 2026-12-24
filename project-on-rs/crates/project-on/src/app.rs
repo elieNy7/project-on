@@ -140,6 +140,9 @@ pub struct App {
     /// Réglages → Habillage : la police, la taille, l'alignement et les couleurs des sous-titres,
     /// par-dessus le design choisi.
     pub tunings: po_design::tuning::Tunings,
+    /// L'habillage plein cadre (Réglages → Habillage) : l'écran Web « plein-cadre », et la source NDI
+    /// si on l'a choisi.
+    pub full_frame: po_design::full_frame::FullFrame,
     /// Les réglages de la projection locale (écran de repos, zone de sécurité, fondus, veille).
     pub local_projection: crate::projector::LocalSettings,
     /// L'écran noir (B dans la projection).
@@ -293,6 +296,7 @@ impl App {
             subtitles,
             subtitles_backwards: false,
             tunings: po_design::tuning::Tunings::default(),
+            full_frame: po_design::full_frame::FullFrame::default(),
             local_projection: crate::projector::LocalSettings::default(),
             blackout: crate::projector::Blackout::default(),
             welcome: None,
@@ -416,11 +420,14 @@ impl App {
         self.obs.configure(crate::obs::ObsSettings::from_settings(&loaded));
         self.designs.refresh_builtin(&self.design);
         self.tunings = po_design::tuning::Tunings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
+        self.full_frame =
+            po_design::full_frame::FullFrame::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         self.local_projection =
             crate::projector::LocalSettings::from_section(loaded.other.get(crate::settings_page::SECTION_3));
         // Le profil de l'église a pu changer : l'écran d'accueil sera redessiné.
         self.welcome = None;
         self.designs.tuned = self.tunings.subtitles.enabled;
+        self.designs.ndi_full = self.full_frame.ndi;
         // L'échelle de l'interface ; Ctrl + et Ctrl − restent possibles.
         self.ctx.set_zoom_factor(crate::settings_page::interface_scale(&loaded));
         // Les sous-titres sont recalculés avec leurs nouveaux réglages (capitales comprises).
@@ -2559,9 +2566,9 @@ impl App {
             self.subtitles_backwards = false;
         }
         let subtitle = self.subtitles.current().map(|t| (self.subtitle_style(), t.to_string()));
-        // Les sorties Web, NDI et HDMI ne montrent que les sous-titres (avec leurs réglages de
+        // Les sorties montrent les sous-titres, ou le plein cadre (avec leurs réglages de
         // Réglages → Habillage), masqués avec le texte (B).
-        let context = po_web::Context { hidden: self.live_stage.hidden(), subtitle };
+        let context = po_web::Context { hidden: self.live_stage.hidden(), subtitle, full: self.full_frame.clone() };
         self.hub.update(self.taken.take(), context);
         // OBS passe à la scène du direct, ou à celle du texte masqué.
         self.obs.notify_live(self.live.is_some(), self.live_stage.hidden());
@@ -2573,7 +2580,14 @@ impl App {
             })
             .collect();
         let adjust = po_web::Adjust::from_settings(self.settings.hdmi.text_scale, self.settings.hdmi.offset_y);
-        self.outputs.want(Wanted { ndi: self.ndi, hdmi, key: Some(self.hdmi_key), pattern: self.hdmi_pattern, adjust });
+        self.outputs.want(Wanted {
+            ndi: self.ndi,
+            ndi_full: self.full_frame.ndi,
+            hdmi,
+            key: Some(self.hdmi_key),
+            pattern: self.hdmi_pattern,
+            adjust,
+        });
         self.outputs.upload(&self.ctx);
     }
 

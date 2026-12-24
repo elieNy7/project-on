@@ -13,6 +13,7 @@ mod display;
 mod dwrite;
 mod fit;
 mod fonts;
+mod full_frame;
 pub mod graphics;
 pub mod identification;
 mod room;
@@ -24,6 +25,7 @@ pub use cosmic_text::fontdb;
 pub use display::{Anchor, DisplayList, Group, Item, Rgba, Stop, TextLine, TextOutline, TextShadow};
 pub use fit::{FontSpec, balanced_lines, fit_text_size, splitlines, wrap_lines};
 pub use fonts::{Fonts, QtMetrics, VerticalMetrics};
+pub use full_frame::layout_full_frame;
 pub use room::{Probe, Slide, layout_room};
 
 /// Le dossier des polices livrées avec Project-On (`assets/fonts` à la racine du dépôt).

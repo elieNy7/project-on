@@ -121,6 +121,10 @@ fn a_message_interrupts_the_live_then_gives_it_back() {
     // L'annonce est pour la salle : les sorties Web, NDI et HDMI n'ont que des sous-titres.
     until(&mut h, |a| a.hub.program().context.subtitle.is_none());
 
+    let program = h.state_mut().app().hub.program();
+    let full = h.state_mut().app().hub.layout(&program, po_web::ScreenKind::FullFrame, 1920.0, 1080.0);
+    assert!(full.items.is_empty(), "le plein cadre non plus");
+
     // « Revenir » : le même verset, et ses sous-titres.
     h.get_by_label_contains("Revenir à « Jean 3").click();
     h.run_ok();

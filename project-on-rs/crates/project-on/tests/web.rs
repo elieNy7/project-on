@@ -116,8 +116,9 @@ fn the_web_button_lists_the_screen_addresses() {
     h.run_ok();
     h.get_by_label_contains("Adresses sur ce poste");
     h.get_by_label("Aucun écran ouvert.");
-    // Un seul écran : les sous-titres (seul habillage des sorties).
+    // Les sous-titres, puis le plein cadre.
     h.get_by_label(&format!("http://127.0.0.1:{port}/ecran/sous-titres"));
+    h.get_by_label(&format!("http://127.0.0.1:{port}/ecran/plein-cadre"));
     h.get_by_label_contains("Ouvrir aux appareils du réseau");
     // « Copier » met l'adresse dans le presse-papiers et le dit.
     h.get_all_by_label("Copier").next().unwrap().click();

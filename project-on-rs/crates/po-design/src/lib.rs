@@ -8,6 +8,7 @@
 mod band;
 pub mod church;
 mod color;
+pub mod full_frame;
 pub mod graphics;
 pub mod library;
 pub mod tuning;

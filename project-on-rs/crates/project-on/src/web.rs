@@ -210,7 +210,7 @@ impl Web {
             });
         }
         ui.label(
-            RichText::new("Dans OBS : une source « Navigateur » sur l'adresse des sous-titres (l'ancienne /obs y mène). Sur un téléviseur : ajoutez ?fond=noir.")
+            RichText::new("Dans OBS : une source « Navigateur » sur l'adresse des sous-titres (l'ancienne /obs y mène). Dans le « Cadre doré » de Pgraphics : une page Web sur l'adresse du plein cadre. Sur un téléviseur : ajoutez ?fond=noir.")
                 .font(regular(11.0))
                 .color(FAINT),
         );
