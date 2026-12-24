@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use po_db::{Database, InitOptions};
 use po_settings::Settings;
 use project_on::library::Page;
@@ -171,4 +172,21 @@ fn moments(harness: &mut Harness<'static, Boot>, out: &Path) {
     harness.state_mut().app().start_countdown(countdown);
     until(harness, |a| a.live_frame().is_some() && !a.rendering());
     shot(harness, "compte-a-rebours");
+    // L'habillage plein cadre, dans une grande fenêtre puis dans la plus petite.
+    harness.state_mut().app().page = Page::Settings;
+    harness.state_mut().app().settings_view.tab = project_on::settings_page::Tab::Dressing;
+    harness.run_ok();
+    for (size, name) in [((1366.0, 768.0), "plein-cadre"), ((640.0, 480.0), "etroit-plein-cadre")] {
+        harness.set_size(egui::vec2(size.0, size.1));
+        harness.run_ok();
+        for (label, part) in [("Plein cadre", ""), ("Marge en haut et en bas (%)", "-marges")] {
+            harness.get_by_label(label).scroll_to_me();
+            // L'aperçu est rendu dans un fil à part.
+            for _ in 0..20 {
+                harness.step();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            shot(harness, &format!("{name}{part}"));
+        }
+    }
 }
