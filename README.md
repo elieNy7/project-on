@@ -28,14 +28,14 @@ graphique). Le code est dans [`project-on-rs/`](project-on-rs/README.md). La 2.8
 - **Recherche partout** (Ctrl+K) — la Bible, les prédications, les cantiques, l'Exposé et les livres en une seule fois.
 - **Annonces** — un message (Ctrl+M) ou un compte à rebours (Ctrl+Maj+T) dans la salle, puis retour au texte interrompu, au même endroit.
 - **Playlist et déroulé du culte** — glisser-déposer, sections avec heures prévues, avance ou retard en direct ; PowerPoint, images et vidéos.
-- **Designs** — une bibliothèque de slides et de sous-titres ; le design de sous-titres choisi sert au Web, à NDI et au HDMI.
+- **Designs** — une bibliothèque de slides et de sous-titres ; le design de sous-titres choisi sert au Web, à NDI et au HDMI, avec un modèle « Plein écran transparent » pour les scènes de Pgraphics.
 - **Sorties** — projection plein écran, sous-titres sur écran Web, NDI transparent, HDMI sur fond de clé pour ATEM ou Roland, pilotage d'OBS.
 - **L'église** — écran d'accueil, orateur du jour, réseaux sociaux avec QR code, images de citation (Ctrl+Maj+I), galerie de photos.
 - **Fiabilité** — reprise après une coupure de courant, contrôle avant culte, sauvegardes et restauration, mise à jour intégrée.
 
 ## ⬇️ Installation (Windows)
 
-1. Téléchargez **`ProjectOn_3.0.6_Setup.exe`** depuis la [page Project-On](https://elieny7.github.io/paratech-web/project-on.html).
+1. Téléchargez **`ProjectOn_3.1.1_Setup.exe`** depuis la [page Project-On](https://elieny7.github.io/paratech-web/project-on.html).
 2. Lancez l'installateur. Si Windows affiche **SmartScreen** : « Informations complémentaires » → « Exécuter quand même ».
 3. Ouvrez **Project-On** : la 3.0 reprend la base, les playlists et les réglages de la 2.x.
 

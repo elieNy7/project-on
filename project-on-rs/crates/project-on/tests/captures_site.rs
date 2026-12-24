@@ -35,7 +35,7 @@ fn ready(h: &mut Harness<'static, Boot>) {
 fn shot(h: &mut Harness<'static, Boot>, out: &Path, name: &str) {
     // Les vignettes et l'aperçu des réglages se dessinent en arrière-plan : laisser le temps.
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_secs(15) {
         h.step();
         std::thread::sleep(Duration::from_millis(10));
     }
