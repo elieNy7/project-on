@@ -160,8 +160,8 @@ fn entrance(
 
 /// Un fichier de police servi aux navigateurs.
 struct FontFace {
+    id: cosmic_text_fontdb::ID,
     family: String,
-    weight: u16,
     italic: bool,
     path: std::path::PathBuf,
 }
@@ -195,8 +195,8 @@ impl Hub {
                     cosmic_text_fontdb::Source::Binary(_) => return None,
                 };
                 Some(FontFace {
+                    id: face.id,
                     family: face.families.first()?.0.clone(),
-                    weight: face.weight.0,
                     italic: face.style != cosmic_text_fontdb::Style::Normal,
                     path,
                 })
@@ -443,12 +443,15 @@ impl Hub {
     }
 
     fn fonts_css(&self) -> String {
+        let fonts = self.fonts.lock().unwrap_or_else(|e| e.into_inner());
         let mut css = String::new();
         for (i, face) in self.faces.iter().enumerate() {
+            // Une police variable s'annonce avec toute sa plage : sans elle, le navigateur n'en prend
+            // que la graisse de départ (Montserrat 800 y devenait 100).
+            let (least, most) = fonts.weights(face.id).unwrap_or((400, 400));
             css.push_str(&format!(
-                "@font-face{{font-family:\"{}\";src:url(/polices/{i});font-weight:{};font-style:{};font-display:block}}\n",
+                "@font-face{{font-family:\"{}\";src:url(/polices/{i});font-weight:{least} {most};font-style:{};font-display:block}}\n",
                 face.family.replace('"', ""),
-                face.weight,
                 if face.italic { "italic" } else { "normal" },
             ));
         }

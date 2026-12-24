@@ -13,7 +13,7 @@ mod blur;
 use std::collections::HashMap;
 
 use cosmic_text::SwashCache;
-use po_layout::{Anchor, DisplayList, Fonts, Group, Item, Rgba, Stop, TextLine, TextShadow};
+use po_layout::{Anchor, DisplayList, Fonts, Group, Item, Rgba, Step, Stop, TextLine, TextShadow};
 use swash::zeno::Command;
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pattern, Pixmap,
@@ -88,6 +88,30 @@ fn glyph_path(commands: &[Command], x: f32, y: f32) -> Option<Path> {
         }
     }
     pb.finish()
+}
+
+/// Le tracé d'une forme libre.
+fn shape_path(steps: &[Step]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for step in steps {
+        match *step {
+            Step::Move([x, y]) => pb.move_to(x, y),
+            Step::Line([x, y]) => pb.line_to(x, y),
+            Step::Cubic([x1, y1, x2, y2, x, y]) => pb.cubic_to(x1, y1, x2, y2, x, y),
+            Step::Close => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
+/// Un trait aux bouts et aux angles ronds.
+fn round_stroke(width: f32) -> tiny_skia::Stroke {
+    tiny_skia::Stroke {
+        width,
+        line_join: tiny_skia::LineJoin::Round,
+        line_cap: tiny_skia::LineCap::Round,
+        ..tiny_skia::Stroke::default()
+    }
 }
 
 /// Un rectangle aux coins arrondis.
@@ -382,6 +406,23 @@ impl Renderer {
                     RadialGradient::new(c, 0.0, c, *radius, stops(list), SpreadMode::Pad, Transform::identity());
                 self.fill_shader(pixmap, [*x, *y, *w, *h], shader, transform);
             }
+            Item::Shape { steps, from, to, stops: list, stroke } => {
+                let shader = LinearGradient::new(
+                    Point::from_xy(from[0], from[1]),
+                    Point::from_xy(to[0], to[1]),
+                    stops(list),
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                );
+                if let (Some(path), Some(shader)) = (shape_path(steps), shader) {
+                    let p = Paint { shader, anti_alias: true, ..Paint::default() };
+                    if *stroke > 0.0 {
+                        pixmap.stroke_path(&path, &p, &round_stroke(*stroke), transform, None);
+                    } else {
+                        pixmap.fill_path(&path, &p, FillRule::Winding, transform, None);
+                    }
+                }
+            }
             Item::Image { path, x, y, w, h, opacity } => {
                 let image = self.images.entry(path.clone()).or_insert_with(|| load_image(path));
                 if let Some(image) = image.as_ref()
@@ -461,13 +502,7 @@ impl Renderer {
         if let Some(shadow) = line.shadow {
             draw_shadowed(pixmap, &path, shadow, None, transform);
         }
-        let stroke = tiny_skia::Stroke {
-            width: outline.width * 2.0,
-            line_join: tiny_skia::LineJoin::Round,
-            line_cap: tiny_skia::LineCap::Round,
-            ..tiny_skia::Stroke::default()
-        };
-        pixmap.stroke_path(&path, &paint(outline.color), &stroke, transform, None);
+        pixmap.stroke_path(&path, &paint(outline.color), &round_stroke(outline.width * 2.0), transform, None);
         pixmap.fill_path(&path, &paint(line.color), FillRule::Winding, transform, None);
     }
 

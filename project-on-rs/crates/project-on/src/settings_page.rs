@@ -1467,11 +1467,11 @@ fn fine_subtitle_settings(ui: &mut Ui, t: &mut Tuning, design: &SubtitleStyle) {
         }
     });
     if !full {
-        row(ui, "Accent (filet, liseré, étiquette)", |ui| {
+        row(ui, "Accent (filet, liseré, étiquette, ruban)", |ui| {
             let current = f.accent.or(from.accent).flatten();
             let mut on = current.is_some();
             if ui.checkbox(&mut on, "").changed() {
-                f.accent = Some(on.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e)));
+                f.accent = Some(on.then_some(design.look.default_accent()));
             }
             if let Some(mut color) = current
                 && rgba_alpha_edit(ui, &mut color)

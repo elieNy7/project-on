@@ -172,19 +172,27 @@ fn moments(harness: &mut Harness<'static, Boot>, out: &Path) {
     harness.state_mut().app().start_countdown(countdown);
     until(harness, |a| a.live_frame().is_some() && !a.rendering());
     shot(harness, "compte-a-rebours");
-    // Réglages → Habillage : la liste des modèles, puis « Plein écran transparent » choisi.
+    // Réglages → Habillage : la liste des modèles, puis deux d'entre eux choisis.
     harness.state_mut().app().page = Page::Settings;
     harness.state_mut().app().settings_view.tab = project_on::settings_page::Tab::Dressing;
     harness.run_ok();
     harness.get_by_label("Modèle des sous-titres").click();
     harness.run_ok();
     shot(harness, "habillage-liste");
-    harness.get_by_label("Plein écran transparent").click();
-    for _ in 0..20 {
-        harness.step();
-        std::thread::sleep(Duration::from_millis(50));
+    for (model, name) in
+        [("Carte verte et or", "habillage-carte"), ("Plein écran transparent", "habillage-plein-ecran")]
+    {
+        harness.get_by_label(model).click();
+        for _ in 0..20 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        shot(harness, name);
+        if name == "habillage-carte" {
+            harness.get_by_label("Modèle des sous-titres").click();
+            harness.run_ok();
+        }
     }
-    shot(harness, "habillage-plein-ecran");
     harness.get_by_label("Enregistrer").click();
     harness.run_ok();
     // Sa carte dans la page Designs.

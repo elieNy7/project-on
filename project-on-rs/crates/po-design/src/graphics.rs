@@ -402,6 +402,9 @@ pub enum SubtitleLook {
     /// Tout le texte du slide, aussi grand que possible, au milieu d'une image transparente : pour
     /// le panneau de texte d'une scène de Pgraphics (demande du 24 décembre 2026).
     FullScreen,
+    /// Une carte verte en dégradé cernée d'or, un médaillon au livre ouvert en haut et la référence
+    /// dans un ruban doré en bas (modèle de l'utilisateur, 24 décembre 2026).
+    VerseCard,
     /// Le texte seul, avec une ombre.
     Transparent,
     /// Une bande semi-transparente derrière toutes les lignes.
@@ -442,8 +445,9 @@ pub enum SubtitleLook {
 }
 
 impl SubtitleLook {
-    pub const ALL: [SubtitleLook; 18] = [
+    pub const ALL: [SubtitleLook; 19] = [
         SubtitleLook::FullScreen,
+        SubtitleLook::VerseCard,
         SubtitleLook::Transparent,
         SubtitleLook::Translucent,
         SubtitleLook::Outline,
@@ -466,6 +470,7 @@ impl SubtitleLook {
     pub fn label(self) -> &'static str {
         match self {
             SubtitleLook::FullScreen => "Plein écran transparent",
+            SubtitleLook::VerseCard => "Carte verte et or",
             SubtitleLook::Transparent => "Transparent",
             SubtitleLook::Translucent => "Semi-transparent",
             SubtitleLook::Outline => "Contour",
@@ -508,6 +513,11 @@ impl SubtitleLook {
     /// celle-ci change aussi la couleur du texte (sinon il disparaîtrait dans sa boîte).
     pub fn dark_text(self) -> bool {
         matches!(self, SubtitleLook::Light | SubtitleLook::Highlight)
+    }
+
+    /// La couleur de l'accent quand on le coche : celle du modèle, ou l'or habituel s'il n'en a pas.
+    pub fn default_accent(self) -> Rgba {
+        SubtitleStyle::new(self).accent.unwrap_or(GOLD.with_alpha(0.9))
     }
 }
 
@@ -576,6 +586,12 @@ impl SubtitleStyle {
         match look {
             // Rendu plus haut.
             SubtitleLook::FullScreen => {}
+            SubtitleLook::VerseCard => {
+                // Une lettre fine, donc plus grande que celle des autres modèles.
+                font = Font::new("EB Garamond", 700, 56.0, WHITE);
+                font.line_height = 1.0;
+                font.shadow = Some((Rgba::new(0, 0, 0, 110), 6.0));
+            }
             SubtitleLook::Transparent => font.shadow = Some((Rgba::new(0, 0, 0, 220), 10.0)),
             SubtitleLook::Outline => font.outline = Some((Rgba::BLACK, 3.0)),
             // Le dégradé laisse passer la vidéo en haut : une ombre douce aide les lettres.
@@ -592,6 +608,7 @@ impl SubtitleStyle {
         // Le bleu nuit et l'or de Project-On : une boîte sombre et douce, la référence et le filet
         // dorés. Sans boîte, la référence reste blanche (plus lisible sur la vidéo).
         let box_color = match look {
+            SubtitleLook::VerseCard => Rgba::rgb(0x15, 0x82, 0x57),
             SubtitleLook::BoxPerLine => Rgba::new(0, 0, 0, 200),
             SubtitleLook::Bar | SubtitleLook::SideBar => Rgba::new(10, 14, 22, 215),
             SubtitleLook::Cinema => Rgba::new(0, 0, 0, 200),
@@ -606,6 +623,8 @@ impl SubtitleStyle {
             _ => Rgba::new(10, 14, 22, 175),
         };
         let reference_color = match look {
+            // Le vert foncé du ruban et du livre.
+            SubtitleLook::VerseCard => Some(Rgba::rgb(0x14, 0x46, 0x2c)),
             SubtitleLook::Light => Some(Rgba::rgb(0x8a, 0x64, 0x1c)),
             SubtitleLook::Highlight => Some(INK),
             SubtitleLook::Cinema | SubtitleLook::Underline => None,
@@ -621,6 +640,8 @@ impl SubtitleStyle {
             SubtitleLook::Light => Some(Rgba::rgb(0xc8, 0x95, 0x3a)),
             // Le liseré du cadre, le trait souligné, l'étiquette de la référence.
             SubtitleLook::Framed | SubtitleLook::Underline | SubtitleLook::Tag => Some(GOLD),
+            // Le liseré, le médaillon et le ruban.
+            SubtitleLook::VerseCard => Some(Rgba::rgb(0xfc, 0xc6, 0x2e)),
             // La seconde couleur du dégradé.
             SubtitleLook::Gradient => Some(Rgba::new(124, 58, 237, 230)),
             _ => None,
@@ -631,7 +652,7 @@ impl SubtitleStyle {
             box_color,
             position: BandPosition::Bottom,
             max_lines: 2,
-            width: 80.0,
+            width: if look == SubtitleLook::VerseCard { 68.0 } else { 80.0 },
             margin: if look == SubtitleLook::Cinema { 6.0 } else { 7.0 },
             // Le filet latéral se lit mieux le texte collé à lui, à gauche.
             align: if look == SubtitleLook::SideBar { Align::Left } else { Align::Center },
@@ -687,6 +708,7 @@ pub fn builtin_subtitles() -> Vec<(&'static str, &'static str, SubtitleStyle)> {
         .map(|look| {
             let id = match look {
                 SubtitleLook::FullScreen => "st-plein-ecran",
+                SubtitleLook::VerseCard => "st-carte-verte",
                 SubtitleLook::Transparent => "st-transparent",
                 SubtitleLook::Translucent => "st-semi-transparent",
                 SubtitleLook::Outline => "st-contour",

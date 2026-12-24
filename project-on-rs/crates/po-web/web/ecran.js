@@ -88,14 +88,19 @@
       document.fonts.load(f).then(() => loadedFonts.add(f)).catch(() => {})));
   }
 
+  // Le tracé d'une forme libre, en SVG.
+  function outline(steps) {
+    return steps.map((s) => (s === 'close' ? 'Z' : s.move ? `M${s.move}` : s.line ? `L${s.line}` : `C${s.cubic}`)).join('');
+  }
+
   // Les dessins de la liste d'affichage : les mêmes que ceux de po-render (fenêtre, NDI, HDMI).
   function draw(parent, items, defs) {
     for (const item of items || []) {
       if (item.kind === 'rect') {
         parent.appendChild(el('rect', { x: item.x, y: item.y, width: item.w, height: item.h, rx: item.radius, fill: rgba(item.color) }));
-      } else if (item.kind === 'linear_gradient' || item.kind === 'radial_gradient') {
+      } else if (item.kind === 'linear_gradient' || item.kind === 'radial_gradient' || item.kind === 'shape') {
         const id = `g${ids++}`;
-        const linear = item.kind === 'linear_gradient';
+        const linear = item.kind !== 'radial_gradient';
         const gradient = linear
           ? el('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: item.from[0], y1: item.from[1], x2: item.to[0], y2: item.to[1] })
           : el('radialGradient', { id, gradientUnits: 'userSpaceOnUse', cx: item.center[0], cy: item.center[1], r: item.radius });
@@ -103,7 +108,14 @@
           gradient.appendChild(el('stop', { offset: stop.at, 'stop-color': rgba([...stop.color.slice(0, 3), 255]), 'stop-opacity': (stop.color[3] / 255).toFixed(3) }));
         }
         defs.appendChild(gradient);
-        parent.appendChild(el('rect', { x: item.x, y: item.y, width: item.w, height: item.h, fill: `url(#${id})` }));
+        const paint = `url(#${id})`;
+        if (item.kind !== 'shape') {
+          parent.appendChild(el('rect', { x: item.x, y: item.y, width: item.w, height: item.h, fill: paint }));
+        } else if (item.stroke) {
+          parent.appendChild(el('path', { d: outline(item.steps), fill: 'none', stroke: paint, 'stroke-width': item.stroke, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+        } else {
+          parent.appendChild(el('path', { d: outline(item.steps), fill: paint }));
+        }
       } else if (item.kind === 'image') {
         parent.appendChild(el('image', { href: item.path, x: item.x, y: item.y, width: item.w, height: item.h, opacity: item.opacity, preserveAspectRatio: 'none' }));
       } else if (item.kind === 'text') {
