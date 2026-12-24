@@ -229,3 +229,34 @@ fn outlined_subtitles_are_ringed_with_their_outline_color() {
     // Le fond reste transparent autour.
     assert_eq!(pixmap.pixel(5, 5).unwrap().alpha(), 0);
 }
+
+#[test]
+fn the_verse_card_is_drawn_with_its_gradient_its_badge_and_its_ribbon() {
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
+    let mut fonts = fonts();
+    let style = SubtitleStyle::new(SubtitleLook::VerseCard);
+    let text = "L'Éternel est mon berger : je ne manquerai de rien.";
+    let g =
+        po_layout::graphics::layout_subtitle_with_reference(&mut fonts, text, "Psaumes 23:1", &style, 1920.0, 1080.0);
+    let mut list = DisplayList::blank(1920.0, 1080.0, Rgba::TRANSPARENT);
+    list.items = g.items();
+    let image = Renderer::new().render(&mut fonts, &list, 1920, 1080).unwrap();
+    let at = |x: f32, y: f32| {
+        let c = image.pixel(x as u32, y as u32).unwrap().demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()].map(i32::from)
+    };
+    let [x, top, w, h] = g.rect;
+    let size = g.lines[0].0.size;
+    // La carte : verte, plus foncée à droite qu'à gauche ; ses coins sont ronds.
+    let card_top = top + 1.08 * size;
+    let (left, right) = (at(x + 0.5 * size, card_top + size), at(x + w - 0.5 * size, card_top + size));
+    assert!(left[1] > left[0] + 40 && left[1] > left[2] + 20 && left[3] == 255, "{left:?}");
+    assert!(right[1] < left[1] - 20 && right[1] > right[0], "{right:?}");
+    assert!(at(x + 1.0, card_top + 1.0)[3] < 120, "l'ombre seulement, dans le coin");
+    // Le médaillon et le ruban : dorés ; le reste de l'image est transparent.
+    for (px, py) in [(x + w / 2.0, top + 0.3 * size), (g.lines.last().unwrap().0.x, top + h - 0.15 * size)] {
+        let gold = at(px, py);
+        assert!(gold[0] > 200 && gold[1] > 130 && gold[2] < 190 && gold[3] == 255, "{gold:?}");
+    }
+    assert_eq!(at(960.0, 200.0)[3], 0);
+}

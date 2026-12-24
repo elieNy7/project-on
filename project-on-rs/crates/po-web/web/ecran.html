@@ -11,7 +11,8 @@
     body { background: #000; }
     /* Diffusion et sous-titres se posent sur une vidéo (OBS, vMix) : aucun fond. */
     body.transparent { background: transparent; }
-    #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    /* Les lettres de la mise en page : sans l'ajustement du navigateur à la taille (axe « opsz »). */
+    #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; font-optical-sizing: none; }
     #content { transition: opacity .3s ease; }
     #content.hidden { opacity: 0; }
     /* Hors ligne : la dernière image reste ; seul un point discret dans le coin le signale

@@ -66,8 +66,24 @@ fn be_i16(data: &[u8], at: usize) -> Option<i16> {
     be_u16(data, at).map(|v| v as i16)
 }
 
+fn be_u32(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from(be_u16(data, at)?) << 16 | u32::from(be_u16(data, at + 2)?))
+}
+
 fn tag(name: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*name)
+}
+
+/// L'axe des graisses d'un fichier de police variable (table `fvar`) : la plus légère, la plus grasse.
+fn weight_axis(data: &[u8]) -> Option<(u16, u16)> {
+    let tables = usize::from(be_u16(data, 4)?);
+    let entry = (0..tables).map(|i| 12 + 16 * i).find(|at| be_u32(data, *at) == Some(tag(b"fvar")))?;
+    let fvar = data.get(be_u32(data, entry + 8)? as usize..)?;
+    let (first, count, step) =
+        (usize::from(be_u16(fvar, 4)?), usize::from(be_u16(fvar, 8)?), usize::from(be_u16(fvar, 10)?));
+    let axis = (0..count).map(|i| first + step * i).find(|at| be_u32(fvar, *at) == Some(tag(b"wght")))?;
+    // Des nombres à virgule fixe 16.16 : la partie entière suffit pour une graisse.
+    Some((be_u16(fvar, axis + 4)?, be_u16(fvar, axis + 12)?))
 }
 
 impl Fonts {
@@ -110,6 +126,13 @@ impl Fonts {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// Les graisses d'un fichier de police : toute une plage s'il est variable, sinon la sienne.
+    pub fn weights(&self, id: fontdb::ID) -> Option<(u16, u16)> {
+        let db = self.system.db();
+        let own = db.face(id)?.weight.0;
+        Some(db.with_face_data(id, |data, _| weight_axis(data)).flatten().unwrap_or((own, own)))
     }
 
     /// La famille est-elle chargée ?
@@ -307,6 +330,21 @@ impl Fonts {
 mod tests {
     use super::*;
     use crate::bundled_fonts_dir;
+
+    #[test]
+    fn a_variable_font_gives_its_whole_range_of_weights() {
+        let dir = bundled_fonts_dir();
+        let weights = |file: &str| {
+            let fonts = Fonts::from_files(&[dir.join(file)]);
+            let id = fonts.system.db().faces().next().unwrap().id;
+            fonts.weights(id)
+        };
+        assert_eq!(weights("Montserrat/Montserrat[wght].ttf"), Some((100, 900)));
+        assert_eq!(weights("EB Garamond/EBGaramond[wght].ttf"), Some((400, 800)));
+        assert_eq!(weights("Merriweather/Merriweather[opsz,wdth,wght].ttf"), Some((300, 900)));
+        assert_eq!(weights("Passion One/PassionOne-Bold.ttf"), Some((700, 700)));
+        assert_eq!(weight_axis(b"pas une police"), None);
+    }
 
     // Valeurs relevées avec `QFontMetrics` de PySide6 (2.8) sur les mêmes fichiers.
     #[test]

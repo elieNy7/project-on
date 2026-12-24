@@ -286,7 +286,8 @@ async fn the_2x_addresses_still_work() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let index = get(addr, "/", None).await;
     assert!(index.contains("/ecran/hall") && index.contains("1 connecté"));
-    assert!(get(addr, "/polices.css", None).await.contains("Passion One"));
+    let css = get(addr, "/polices.css", None).await;
+    assert!(css.contains("font-family:\"Passion One\"") && css.contains("font-weight:700 700"), "{css}");
     assert!(get(addr, "/polices/0", None).await.starts_with("HTTP/1.1 200"));
     assert!(get(addr, "/polices/99", None).await.starts_with("HTTP/1.1 404"));
 }
@@ -400,6 +401,18 @@ async fn subtitles_show_the_current_chunk_and_nothing_when_hidden() {
     assert_eq!(frame.animation, None);
     hub.update(None, Context { subtitle: Some((style, "Que ta volonté soit faite".into())), ..context() });
     assert!(next_frame(&mut subtitles).await.list.text_lines().any(|l| l.text.contains("volonté")));
+    // La carte verte et or : ses formes arrivent telles quelles, et `ecran.js` sait les dessiner.
+    let style = SubtitleStyle::new(SubtitleLook::VerseCard);
+    hub.update(None, Context { subtitle: Some((style, "Que ton nom soit sanctifié".into())), ..context() });
+    let list = next_frame(&mut subtitles).await.list;
+    let expected = hub.layout(&hub.program(), ScreenKind::Subtitles, 1920.0, 1080.0);
+    assert_eq!(list, expected);
+    let shape = list.items.iter().find(|i| matches!(i, Item::Shape { .. })).expect("la carte");
+    let json = serde_json::to_value(shape).unwrap();
+    assert_eq!(json["kind"], "shape");
+    let steps = json["steps"].as_array().unwrap();
+    assert!(steps[0]["move"].is_array() && steps.iter().any(|s| s["cubic"].as_array().is_some_and(|c| c.len() == 6)));
+    assert_eq!(steps.last().unwrap(), "close");
 }
 
 #[test]

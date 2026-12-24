@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// La version du protocole, annoncée dans `hello`. Un écran ouvert avec un client d'une autre
 /// version se recharge de lui-même (après une mise à jour de Project-On).
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Ce que le serveur envoie.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

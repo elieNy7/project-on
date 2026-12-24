@@ -809,8 +809,8 @@ fn editor(ui: &mut Ui, design: &mut Design, families: &[String]) -> bool {
             // Plein écran : pas de filet, et autant de lignes qu'il en faut.
             if !s.look.full_screen() {
                 let mut accent = s.accent.is_some();
-                if ui.checkbox(&mut accent, "Accent (filet, liseré, étiquette)").changed() {
-                    s.accent = accent.then_some(Rgba::rgb(0xe7, 0xc0, 0x7e).with_alpha(0.9));
+                if ui.checkbox(&mut accent, "Accent (filet, liseré, étiquette, ruban)").changed() {
+                    s.accent = accent.then_some(s.look.default_accent());
                     changed = true;
                 }
                 if let Some(color) = &mut s.accent {

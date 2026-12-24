@@ -91,6 +91,17 @@ pub struct Stop {
     pub color: Rgba,
 }
 
+/// Un pas du tracé d'une forme ; les points sont absolus, en pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    /// Une courbe de Bézier : les deux points de contrôle, puis l'arrivée.
+    Cubic([f32; 6]),
+    Close,
+}
+
 /// Un groupe d'éléments dessinés ensemble, avec une opacité, un déplacement, une échelle, un flou
 /// ou une découpe : c'est ce qu'animent les transitions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +156,16 @@ pub enum Item {
         center: [f32; 2],
         radius: f32,
         stops: Vec<Stop>,
+    },
+    /// Une forme libre (carte arrondie, médaillon, ruban, icône) dans un dégradé linéaire de `from`
+    /// à `to` ; un seul arrêt : une couleur unie. `stroke` : l'épaisseur du trait, 0 pour la remplir.
+    Shape {
+        steps: Vec<Step>,
+        from: [f32; 2],
+        to: [f32; 2],
+        stops: Vec<Stop>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        stroke: f32,
     },
     /// Une image (fichier local), étirée dans le rectangle donné.
     Image {

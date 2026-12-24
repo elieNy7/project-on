@@ -344,6 +344,58 @@ fn the_full_screen_model_is_listed_in_designs_and_in_the_settings() {
 }
 
 #[test]
+fn the_green_and_gold_card_is_listed_in_designs_and_in_the_settings() {
+    use po_design::graphics::{SubtitleLook, SubtitleStyle};
+    let mut h = harness();
+    h.get_by_label("La Foi").click();
+    h.run_ok();
+    h.get_by_label_contains("Elle prend Dieu au mot").click();
+    h.run_ok();
+    h.state_mut().app().take();
+    until(&mut h, |a| a.live_frame().is_some() && !a.rendering());
+    let look = |a: &App| a.hub.program().context.subtitle.as_ref().map(|(s, _)| s.look);
+
+    // Réglages → Habillage.
+    h.get_by_label("Réglages").click();
+    h.run_ok();
+    h.get_by_label("Réglages · Habillage").click();
+    h.run_ok();
+    h.get_by_label("Modèle des sous-titres").scroll_to_me();
+    h.run_ok();
+    h.get_by_label("Modèle des sous-titres").click();
+    h.run_ok();
+    h.get_by_label("Carte verte et or").click();
+    h.run_ok();
+    h.get_by_label("Enregistrer").click();
+    h.run_ok();
+    until(&mut h, |a| look(a) == Some(SubtitleLook::VerseCard));
+    let app = h.state_mut().app();
+    assert_eq!(app.subtitle_style(), SubtitleStyle::new(SubtitleLook::VerseCard));
+    // Les sorties : la carte, et la référence de la prédication dans son ruban.
+    let program = app.hub.program();
+    let later = program.at + Duration::from_secs(5);
+    let (list, _) = app.hub.layout_at(&program, po_web::ScreenKind::Subtitles, 1920.0, 1080.0, later);
+    assert!(list.items.iter().any(|i| matches!(i, po_layout::Item::Shape { .. })));
+    let ribbon = list.text_lines().last().unwrap();
+    assert!(ribbon.family == "Montserrat" && ribbon.text.contains("LA FOI"), "{}", ribbon.text);
+
+    // Page Designs : la même carte, choisie, à côté des autres.
+    h.get_by_label("Designs").click();
+    h.run_ok();
+    h.get_by_label("Sous-titres").click();
+    h.run_ok();
+    for (name, wanted) in [("Capsule", SubtitleLook::Pill), ("Carte verte et or", SubtitleLook::VerseCard)] {
+        h.get_by_label(name).scroll_to_me();
+        h.run_ok();
+        h.get_by_label(name).click();
+        h.run_ok();
+        h.get_by_label("Utiliser pour Web, NDI, HDMI").click();
+        h.run_ok();
+        until(&mut h, |a| look(a) == Some(wanted));
+    }
+}
+
+#[test]
 fn the_full_frame_dressing_goes_to_ndi_only_when_chosen() {
     use po_design::full_frame::{FullFrame, KEY};
     let mut h = harness();

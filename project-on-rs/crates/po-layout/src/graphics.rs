@@ -13,6 +13,7 @@ use crate::fit::{FontSpec, balanced_lines};
 use crate::fonts::Fonts;
 use crate::full_frame::layout_full_frame;
 use crate::room::Slide;
+use crate::verse_card::layout_verse_card;
 
 /// Un habillage mis en page : la boîte (fond, filet) et les lignes de texte, avec la fin de
 /// chaque mot (pour l'entrée mot à mot).
@@ -39,7 +40,7 @@ impl Graphic {
     }
 }
 
-fn scaled_font(fonts: &mut Fonts, font: &Font, k: f32) -> (String, f32, f32) {
+pub(crate) fn scaled_font(fonts: &mut Fonts, font: &Font, k: f32) -> (String, f32, f32) {
     (fonts.resolve_family(&font.family), (font.size * k).round().max(6.0), font.letter_spacing * k)
 }
 
@@ -70,7 +71,7 @@ fn word_ends(fonts: &mut Fonts, line: &TextLine) -> Vec<f32> {
 
 /// Une ligne posée, avec les fins de ses mots.
 #[allow(clippy::too_many_arguments)]
-fn line(
+pub(crate) fn line(
     fonts: &mut Fonts,
     text: &str,
     family: &str,
@@ -262,6 +263,41 @@ fn subtitle_pad(look: SubtitleLook, size: f32) -> (f32, f32) {
         // Le souligné : de la place sous le texte pour son trait.
         SubtitleLook::Underline => (0.0, 0.3 * size),
         SubtitleLook::FullScreen | SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => (0.0, 0.0),
+        // La carte compte ses marges elle-même (`verse_card`).
+        SubtitleLook::VerseCard => (0.0, 0.0),
+    }
+}
+
+/// La taille du texte et ses lignes équilibrées, dans une zone haute de `room` : `inner` est la
+/// largeur du texte à une taille donnée, `around` la hauteur de ce qui l'entoure (marges, référence).
+/// `start` : la taille de départ, l'espacement des lettres et l'échelle de l'écran.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_lines(
+    fonts: &mut Fonts,
+    text: &str,
+    style: &SubtitleStyle,
+    family: &str,
+    (start, spacing, k): (f32, f32, f32),
+    room: f32,
+    inner: impl Fn(f32) -> f32,
+    around: impl Fn(&mut Fonts, f32) -> f32,
+) -> (f32, Vec<String>) {
+    let max_lines = style.max_lines.clamp(1, 3);
+    // Au-delà de `max_lines` lignes, la taille ne descend pas sous 72 % de la sienne tant que le
+    // texte tient dans sa zone : on préfère des lignes de plus à des lettres trop petites.
+    let soft_floor = (start * 0.72).max(12.0 * k);
+    let mut size = start;
+    loop {
+        let spec = FontSpec { family, weight: style.font.weight, letter_spacing: spacing };
+        let lines = balanced_lines(fonts, text, spec, size, inner(size).max(40.0));
+        let m = fonts.qt_metrics(family, style.font.weight, size);
+        let step = m.line_spacing as f32 * style.font.line_height.max(1.0);
+        let block = m.height as f32 + step * (lines.len() as f32 - 1.0) + around(fonts, size);
+        let fits = block <= room;
+        if (fits && (lines.len() <= max_lines || size <= soft_floor)) || size <= 12.0 * k {
+            return (size, lines);
+        }
+        size -= 1.0;
     }
 }
 
@@ -307,6 +343,7 @@ fn subtitle_rule(style: &SubtitleStyle) -> bool {
                 | SubtitleLook::Gradient
                 | SubtitleLook::Underline
                 | SubtitleLook::Tag
+                | SubtitleLook::VerseCard
         )
 }
 
@@ -338,21 +375,20 @@ pub fn layout_subtitle_with_reference(
     }
     // La référence, sauf si le style la cache.
     let reference = if style.show_reference { po_text::py::strip(reference).to_string() } else { String::new() };
+    if style.look == SubtitleLook::VerseCard {
+        return layout_verse_card(fonts, &text, &reference, style, width, height);
+    }
     let k = height / 1080.0;
     let ref_scale = style.reference_scale.clamp(0.3, 1.0);
-    let (family, mut size, spacing) = scaled_font(fonts, &style.font, k);
+    let (family, start, spacing) = scaled_font(fonts, &style.font, k);
     // La zone utile : centrée dans l'écran, `style.width` % de sa largeur.
     let zone_w = (width * style.width.clamp(20.0, 100.0) / 100.0).min(width);
     let zone_x = (width - zone_w) / 2.0;
-    let max_lines = style.max_lines.clamp(1, 3);
     let margin = height * style.margin / 100.0;
     let room = match style.position {
         BandPosition::Center => height - 2.0 * margin,
         BandPosition::Top | BandPosition::Bottom => height / 2.0 - margin,
     };
-    // Au-delà de `max_lines` lignes, la taille ne descend pas sous 72 % de la sienne tant que le
-    // texte tient dans sa zone : on préfère des lignes de plus à des lettres trop petites.
-    let soft_floor = (size * 0.72).max(12.0 * k);
     // La hauteur de la ligne de référence (et de son écart avec le texte) à la taille `size`.
     let reference_h = |fonts: &mut Fonts, size: f32| -> f32 {
         if reference.is_empty() {
@@ -362,20 +398,16 @@ pub fn layout_subtitle_with_reference(
         let r = fonts.qt_metrics(&family, style.font.weight, (size * ref_scale).max(10.0 * k));
         r.height as f32 + reference_gap(style, size) + 2.0 * rpy
     };
-    let mut lines;
-    loop {
-        let (pad_x, pad_y) = subtitle_pad(style.look, size);
-        let spec = FontSpec { family: &family, weight: style.font.weight, letter_spacing: spacing };
-        lines = balanced_lines(fonts, &text, spec, size, (zone_w - 2.0 * pad_x).max(40.0));
-        let m = fonts.qt_metrics(&family, style.font.weight, size);
-        let step = m.line_spacing as f32 * style.font.line_height.max(1.0);
-        let block = m.height as f32 + step * (lines.len() as f32 - 1.0) + 2.0 * pad_y + reference_h(fonts, size);
-        let fits = block <= room;
-        if (fits && (lines.len() <= max_lines || size <= soft_floor)) || size <= 12.0 * k {
-            break;
-        }
-        size -= 1.0;
-    }
+    let (size, lines) = fit_lines(
+        fonts,
+        &text,
+        style,
+        &family,
+        (start, spacing, k),
+        room,
+        |size| zone_w - 2.0 * subtitle_pad(style.look, size).0,
+        |fonts, size| 2.0 * subtitle_pad(style.look, size).1 + reference_h(fonts, size),
+    );
     let (pad_x, pad_y) = subtitle_pad(style.look, size);
     let m = fonts.qt_metrics(&family, style.font.weight, size);
     let step = m.line_spacing as f32 * style.font.line_height.max(1.0);
@@ -624,6 +656,8 @@ pub fn layout_subtitle_with_reference(
             }
         }
         SubtitleLook::FullScreen | SubtitleLook::Transparent | SubtitleLook::Outline | SubtitleLook::Neon => {}
+        // Mise en page à part, plus haut.
+        SubtitleLook::VerseCard => {}
     }
     // Le filet court entre le texte et la référence, aligné comme eux.
     if let Some(color) = style.accent.filter(|_| subtitle_rule(style) && !reference.is_empty()) {
@@ -897,7 +931,8 @@ mod tests {
             );
             assert_eq!(with.lines.len(), 2);
             let (text_line, reference) = (&with.lines[0].0, &with.lines[1].0);
-            assert_eq!(reference.text, "Matthieu 6:10");
+            let card = style.look == SubtitleLook::VerseCard;
+            assert_eq!(reference.text, if card { "MATTHIEU 6:10" } else { "Matthieu 6:10" });
             assert!(reference.baseline > text_line.baseline, "sous le texte");
             assert!(reference.size < text_line.size, "plus petite");
             assert!(with.rect[1] + with.rect[3] <= 1080.0 && with.rect[3] > short.rect[3]);
@@ -1033,10 +1068,17 @@ mod tests {
             };
             let (left, center, right) = (at(Align::Left), at(Align::Center), at(Align::Right));
             for (g, anchor) in [(&left, TextAnchor::Start), (&center, TextAnchor::Middle), (&right, TextAnchor::End)] {
-                // Le texte et la référence, accrochés du même côté, au même point.
+                // Le texte et la référence, accrochés du même côté, au même point ; le ruban de la
+                // carte reste au milieu d'elle.
                 let (first, under) = (&g.lines[0].0, &g.lines[1].0);
-                assert_eq!((first.anchor, under.anchor), (anchor, anchor), "{look:?}");
-                assert!((first.x - under.x).abs() < 0.01, "{look:?}");
+                assert_eq!(first.anchor, anchor, "{look:?}");
+                let (under_anchor, x) = if look == SubtitleLook::VerseCard {
+                    (TextAnchor::Middle, g.rect[0] + g.rect[2] / 2.0)
+                } else {
+                    (anchor, first.x)
+                };
+                assert_eq!(under.anchor, under_anchor, "{look:?}");
+                assert!((under.x - x).abs() < 0.01, "{look:?}");
                 let [x, _, w, _] = g.rect;
                 assert!(x >= -0.5 && x + w <= 1920.5, "{look:?} hors écran : {:?}", g.rect);
             }
