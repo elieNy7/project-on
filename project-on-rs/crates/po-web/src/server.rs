@@ -13,10 +13,11 @@ use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
+use po_design::full_frame::FullFrame;
 use po_design::graphics::SubtitleStyle;
 use po_design::{Animation, Rgba, SlideSource};
 use po_layout::graphics::{layout_subtitle_with_reference, test_pattern};
-use po_layout::{DisplayList, Fonts, Item, Slide};
+use po_layout::{DisplayList, Fonts, Item, Slide, layout_full_frame};
 use po_render::Renderer;
 use tokio::sync::{oneshot, watch};
 
@@ -25,14 +26,17 @@ use crate::protocol::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use crate::screens::{PRESETS, Registry, ScreenInfo, ScreenKind};
 
 /// Tout ce qui, en plus du slide au direct, décide de ce que montrent les écrans. Les sorties Web,
-/// NDI et HDMI ne montrent que les **sous-titres** (demande du 18 décembre 2026 : plus d'écran de
-/// salle, de bandeau, de lower third ni de retour de scène).
+/// NDI et HDMI montrent les **sous-titres** (demande du 18 décembre 2026 : plus d'écran de salle, de
+/// bandeau, de lower third ni de retour de scène) ; l'écran « plein cadre » (et la source NDI, si on
+/// le choisit) montre tout le texte du slide, en grand.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Context {
     /// Le texte est masqué : les sous-titres disparaissent.
     pub hidden: bool,
     /// Le sous-titre affiché ; `None` : sous-titres masqués.
     pub subtitle: Option<(SubtitleStyle, String)>,
+    /// Le style du plein cadre.
+    pub full: FullFrame,
 }
 
 /// Les ajustements propres à une sortie HDMI (`HdmiSettings` de la 2.8) : la taille du texte
@@ -110,6 +114,7 @@ impl Program {
             && a.hidden == b.hidden
             && match kind {
                 ScreenKind::Subtitles => a.subtitle == b.subtitle,
+                ScreenKind::FullFrame => a.full == b.full,
             }
     }
 }
@@ -117,17 +122,22 @@ impl Program {
 /// Une image à 30 images par seconde pendant l'entrée des sous-titres.
 const ENTRANCE_TICK: Duration = Duration::from_millis(33);
 
-/// Les sous-titres à l'instant `now` de leur entrée (depuis `since`, le passage au direct) : le
-/// groupe à dessiner et quand redessiner ; `None` : pas d'entrée, ou elle est finie.
+/// L'entrée d'un nouveau slide en plein cadre.
+const FULL_FADE: Animation =
+    Animation { kind: po_design::AnimationKind::Fade, duration_ms: 350, direction: po_design::Direction::Up };
+
+/// Un habillage à l'instant `now` de son entrée (depuis `since`, le passage au direct) : le groupe à
+/// dessiner et quand redessiner ; `None` : pas d'entrée, ou elle est finie. `from_top` : le texte est
+/// en haut, un glissement vient de là.
 fn entrance(
-    style: &SubtitleStyle,
+    animation: Animation,
+    from_top: bool,
     list: &DisplayList,
     since: Instant,
     now: Instant,
     height: f32,
 ) -> Option<(po_layout::Group, Duration)> {
     use po_design::AnimationKind;
-    let animation = style.entrance;
     if animation.kind == AnimationKind::None || animation.duration_ms == 0 || list.items.is_empty() {
         return None;
     }
@@ -144,7 +154,7 @@ fn entrance(
     if animation.kind == AnimationKind::Slide {
         // Le glissement vient du bord le plus proche : du bas pour des sous-titres en bas.
         let rise = 0.04 * height * (1.0 - p);
-        group.dy = if style.position == po_design::BandPosition::Top { -rise } else { rise };
+        group.dy = if from_top { -rise } else { rise };
     }
     Some((group, ENTRANCE_TICK))
 }
@@ -351,13 +361,26 @@ impl Hub {
                     list.items = graphic.items();
                     // L'entrée d'un nouveau slide (fondu ou glissement), la même sur le Web, en NDI
                     // et en HDMI : une image toutes les 33 ms jusqu'à la fin.
-                    if let Some((group, again)) = entrance(style, &list, program.at, now, height) {
+                    let from_top = style.position == po_design::BandPosition::Top;
+                    if let Some((group, again)) = entrance(style.entrance, from_top, &list, program.at, now, height) {
                         list.items = vec![Item::Group(group)];
                         next = Some(again);
                     }
                 }
                 list
             }
+            // Le slide entier (pas le morceau des sous-titres) ; la touche S ne le masque pas.
+            ScreenKind::FullFrame if !c.hidden => {
+                let mut list = layout_full_frame(&mut fonts, &program.slide, &c.full, width, height);
+                if c.full.fade
+                    && let Some((group, again)) = entrance(FULL_FADE, false, &list, program.at, now, height)
+                {
+                    list.items = vec![Item::Group(group)];
+                    next = Some(again);
+                }
+                list
+            }
+            ScreenKind::FullFrame => DisplayList::blank(width, height, Rgba::TRANSPARENT),
         };
         (list, next)
     }

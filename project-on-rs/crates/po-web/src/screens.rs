@@ -1,4 +1,4 @@
-//! Les écrans Web : leur genre (salle, diffusion, sous-titres, retour de scène) et le registre de
+//! Les écrans Web : leur genre (sous-titres, plein cadre) et le registre de
 //! ceux qui sont connectés, que la régie affiche.
 
 use std::net::SocketAddr;
@@ -6,46 +6,62 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Ce qu'un écran montre : les sous-titres, quel que soit son nom (`/ecran/hall`, les anciens
-/// `/ecran/salle`, `/ecran/diffusion` et `/ecran/retour`). Un seul genre depuis le 18 décembre 2026.
+/// Ce qu'un écran montre : le plein cadre à `/ecran/plein-cadre`, et les sous-titres à toute autre
+/// adresse (`/ecran/hall`, les anciens `/ecran/salle`, `/ecran/diffusion` et `/ecran/retour`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenKind {
     /// Les sous-titres : le texte du direct, sur fond transparent (téléviseurs, OBS, vMix,
     /// Pgraphics). Les anciennes adresses de la salle et de la diffusion y mènent.
     Subtitles,
+    /// Le plein cadre : tout le texte, en grand, sur fond transparent (le panneau de texte d'une
+    /// scène de Pgraphics).
+    FullFrame,
 }
 
 /// Les écrans proposés : nom dans l'adresse, genre, titre, usage.
-pub const PRESETS: [(&str, ScreenKind, &str, &str); 1] = [(
-    "sous-titres",
-    ScreenKind::Subtitles,
-    "Sous-titres",
-    "Le texte du direct en sous-titres, sur fond transparent (OBS, vMix, Pgraphics). Sur un téléviseur : ajouter ?fond=noir à l'adresse.",
-)];
+pub const PRESETS: [(&str, ScreenKind, &str, &str); 2] = [
+    (
+        "sous-titres",
+        ScreenKind::Subtitles,
+        "Sous-titres",
+        "Le texte du direct en sous-titres, sur fond transparent (OBS, vMix, Pgraphics). Sur un téléviseur : ajouter ?fond=noir à l'adresse.",
+    ),
+    (
+        "plein-cadre",
+        ScreenKind::FullFrame,
+        "Plein cadre",
+        "Tout le texte du direct, en grand, sur fond transparent : pour le panneau de texte d'une scène (le « Cadre doré » de Pgraphics).",
+    ),
+];
 
 impl ScreenKind {
-    /// Le genre d'un écran d'après son nom : toujours les sous-titres (les anciennes adresses de la
-    /// salle, de la diffusion, du retour de scène et `/obs` de la 2.8 comprises).
-    pub fn of(_name: &str) -> ScreenKind {
-        ScreenKind::Subtitles
+    /// Le genre d'un écran d'après son nom : les sous-titres (les anciennes adresses de la salle, de
+    /// la diffusion, du retour de scène et `/obs` de la 2.8 comprises), sauf « plein-cadre ».
+    pub fn of(name: &str) -> ScreenKind {
+        match name.trim().to_lowercase().as_str() {
+            "plein-cadre" => ScreenKind::FullFrame,
+            _ => ScreenKind::Subtitles,
+        }
     }
 
     /// Le nom court (celui des adresses et du protocole).
     pub fn slug(self) -> &'static str {
         match self {
             ScreenKind::Subtitles => "sous-titres",
+            ScreenKind::FullFrame => "plein-cadre",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             ScreenKind::Subtitles => "Sous-titres",
+            ScreenKind::FullFrame => "Plein cadre",
         }
     }
 
     /// Un écran à poser sur une vidéo : fond transparent.
     pub fn transparent(self) -> bool {
-        self == ScreenKind::Subtitles
+        matches!(self, ScreenKind::Subtitles | ScreenKind::FullFrame)
     }
 }
 
@@ -194,7 +210,8 @@ mod tests {
             assert_eq!(ScreenKind::of(name), kind);
             assert_eq!(kind.slug(), name);
         }
-        assert!(ScreenKind::Subtitles.transparent());
+        assert_eq!(ScreenKind::of("Plein-Cadre"), ScreenKind::FullFrame);
+        assert!(ScreenKind::Subtitles.transparent() && ScreenKind::FullFrame.transparent());
     }
 
     #[test]

@@ -474,3 +474,63 @@ fn the_subtitles_fade_in_then_stay_still() {
     assert!(!list.items.iter().any(|i| matches!(i, Item::Group(_))));
     assert_eq!(next, None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_full_frame_screen_shows_the_whole_slide_beside_the_subtitles() {
+    let hub = hub();
+    let server = start(hub.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let (mut full, hello) = open(server.addr, "plein-cadre", 1920, 1080).await;
+    assert!(matches!(hello, ServerMessage::Hello { transparent: true, ref kind, .. } if kind == "plein-cadre"));
+    let (mut subtitles, _) = open(server.addr, "sous-titres", 1920, 1080).await;
+    let still = FullFrame { fade: false, ..FullFrame::default() };
+    let context = Context { full: still.clone(), ..subtitled("Car Dieu a tant aimé") };
+    hub.update(Some(scripture()), context.clone());
+    let shown = |list: &DisplayList| list.text_lines().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+    let mut frame = next_frame(&mut full).await;
+    while frame.seq == 0 {
+        frame = next_frame(&mut full).await;
+    }
+    assert_eq!(frame.list.background, Rgba::TRANSPARENT);
+    // Tout le slide, même quand les sous-titres n'en montrent qu'un morceau.
+    assert_eq!(shown(&frame.list), "Car Dieu a tant aimé le monde qu'il a donné son Fils unique. Jean 3:16");
+    let mut frame = next_frame(&mut subtitles).await;
+    while frame.seq == 0 {
+        frame = next_frame(&mut subtitles).await;
+    }
+    assert!(!shown(&frame.list).contains("le monde"));
+
+    // Un réglage du plein cadre ne renvoie rien à l'écran des sous-titres.
+    let left = FullFrame { align: po_design::Align::Left, ..still };
+    hub.update(None, Context { full: left.clone(), ..context.clone() });
+    let list = next_frame(&mut full).await.list;
+    assert_eq!(list.text_lines().next().unwrap().anchor, po_layout::Anchor::Start);
+    assert!(quiet(&mut subtitles, Duration::from_millis(300)).await);
+
+    // Les sous-titres masqués (S) : le plein cadre reste ; le texte masqué (B) : il disparaît.
+    hub.update(None, Context { subtitle: None, full: left.clone(), ..context.clone() });
+    assert!(quiet(&mut full, Duration::from_millis(300)).await);
+    hub.update(None, Context { hidden: true, full: left, ..context });
+    assert!(next_frame(&mut full).await.list.items.is_empty());
+}
+
+#[test]
+fn the_full_frame_fades_in_and_its_image_is_transparent_around_the_text() {
+    let hub = hub();
+    hub.update(Some(scripture()), subtitled("Car Dieu"));
+    let program = hub.program();
+    let at =
+        |ms| hub.layout_at(&program, ScreenKind::FullFrame, 1920.0, 1080.0, program.at + Duration::from_millis(ms));
+    let (list, next) = at(100);
+    assert!(next.is_some() && matches!(&list.items[0], Item::Group(g) if g.opacity > 0.0 && g.opacity < 1.0));
+    let (list, next) = at(400);
+    assert!(next.is_none() && matches!(list.items[0], Item::Text(_)));
+    // L'image de la source NDI : du texte au milieu, rien dans les coins.
+    let still = Context { full: FullFrame { fade: false, ..FullFrame::default() }, ..Context::default() };
+    hub.update(None, still);
+    let (pixels, _) = hub.render_rgba(&hub.program(), ScreenKind::FullFrame, 640, 360, None, false);
+    let alpha = |x: usize, y: usize| pixels[(y * 640 + x) * 4 + 3];
+    for (x, y) in [(2, 2), (637, 2), (2, 357), (637, 357), (610, 300)] {
+        assert_eq!(alpha(x, y), 0, "{x}, {y}");
+    }
+    assert!(pixels.chunks(4).any(|p| p[3] == 255), "du texte opaque");
+}

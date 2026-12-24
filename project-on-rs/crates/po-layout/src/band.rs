@@ -11,7 +11,7 @@ use crate::room::Slide;
 
 /// Des lignes posées l'une sous l'autre à partir de `top`.
 #[allow(clippy::too_many_arguments)]
-fn push_lines(
+pub(crate) fn push_lines(
     list: &mut DisplayList,
     fonts: &mut Fonts,
     lines: &[String],

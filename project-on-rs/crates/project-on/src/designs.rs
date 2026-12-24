@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Ui, pos2, vec2};
+use po_design::full_frame::{FullFrame, GOLDEN_CAMERA};
 use po_design::graphics::SubtitleLook;
 use po_design::library::{CATEGORIES, Design, DesignBody, MyDesigns};
 use po_design::{Align, AnimationKind, Rgba, RoomDesign, SlideSource};
@@ -67,8 +68,15 @@ impl Choices {
 /// La taille des aperçus.
 pub const PREVIEW_SIZE: [u32; 2] = [384, 216];
 
-/// Une demande d'aperçu : identifiant, empreinte, design.
-pub(crate) type PreviewJob = (String, String, DesignBody);
+/// Ce qu'un aperçu montre : un design, ou l'habillage plein cadre.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) enum PreviewBody {
+    Design(DesignBody),
+    FullFrame(FullFrame),
+}
+
+/// Une demande d'aperçu : identifiant, empreinte, contenu.
+pub(crate) type PreviewJob = (String, String, PreviewBody);
 
 /// Les aperçus, rendus dans un fil à part avec le contenu en cours (la page Designs, et l'aperçu
 /// de la projection dans les Réglages).
@@ -92,7 +100,10 @@ impl Previews {
                         (batch, slide) = (b, s);
                     }
                     for (id, key, body) in batch {
-                        let pixels = render_preview(&mut fonts, &mut renderer, &body, &slide);
+                        let pixels = match &body {
+                            PreviewBody::Design(design) => render_preview(&mut fonts, &mut renderer, design, &slide),
+                            PreviewBody::FullFrame(style) => full_preview(&mut fonts, &mut renderer, style, &slide),
+                        };
                         if out.send((id, key, pixels)).is_err() {
                             return;
                         }
@@ -153,6 +164,23 @@ pub fn render_preview(fonts: &mut Fonts, renderer: &mut Renderer, body: &DesignB
     renderer.render(fonts, &list, PREVIEW_SIZE[0], PREVIEW_SIZE[1]).map(|p| p.data().to_vec()).unwrap_or_default()
 }
 
+/// L'aperçu du plein cadre, avec la place que prend la caméra du « Cadre doré » de Pgraphics.
+fn full_preview(fonts: &mut Fonts, renderer: &mut Renderer, style: &FullFrame, slide: &Slide) -> Vec<u8> {
+    let (w, h) = (1920.0, 1080.0);
+    let mut list = po_layout::layout_full_frame(fonts, slide, style, w, h);
+    checker(&mut list);
+    let (x, y) = (w * GOLDEN_CAMERA.0, h * GOLDEN_CAMERA.1);
+    list.backdrop.push(po_layout::Item::Rect {
+        x,
+        y,
+        w: w - x,
+        h: h - y,
+        radius: 0.0,
+        color: Rgba::new(0xe7, 0xc0, 0x7e, 150),
+    });
+    renderer.render(fonts, &list, PREVIEW_SIZE[0], PREVIEW_SIZE[1]).map(|p| p.data().to_vec()).unwrap_or_default()
+}
+
 fn fingerprint(body: &DesignBody) -> String {
     serde_json::to_string(body).unwrap_or_default()
 }
@@ -178,6 +206,8 @@ pub struct DesignsView {
     pub previews_enabled: bool,
     /// Les sous-titres réglés dans Réglages → Habillage.
     pub tuned: bool,
+    /// La source NDI montre le plein cadre (Réglages → Habillage).
+    pub ndi_full: bool,
 }
 
 impl DesignsView {
@@ -200,6 +230,7 @@ impl DesignsView {
             families: Vec::new(),
             previews_enabled: true,
             tuned: false,
+            ndi_full: false,
         }
     }
 
@@ -255,7 +286,7 @@ impl DesignsView {
             let key = fingerprint(&d.body);
             if self.asked.get(&d.id) != Some(&key) {
                 self.asked.insert(d.id.clone(), key.clone());
-                batch.push((d.id.clone(), key, d.body.clone()));
+                batch.push((d.id.clone(), key, PreviewBody::Design(d.body.clone())));
             }
         }
         if !batch.is_empty() {
@@ -289,7 +320,7 @@ impl DesignsView {
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             // La largeur de la page, avant que des lignes trop longues ne l'élargissent.
             let page_w = ui.available_width();
-            live_card(ui, subtitles, ndi, hdmi_count, self.tuned, &mut actions);
+            live_card(ui, subtitles, ndi, hdmi_count, (self.tuned, self.ndi_full), &mut actions);
             ui.add_space(14.0);
             widgets::heading(
                 ui,
@@ -585,7 +616,7 @@ fn live_card(
     subtitles: &mut Subtitles,
     (ndi_on, ndi_status, receivers): (bool, Option<Result<String, String>>, i32),
     hdmi_count: usize,
-    tuned: bool,
+    (tuned, ndi_full): (bool, bool),
     actions: &mut Vec<DesignAction>,
 ) {
     widgets::card(ui, |ui| {
@@ -626,6 +657,10 @@ fn live_card(
             let mut on = ndi_on;
             if ui.checkbox(&mut on, "Source NDI « Project-On Diffusion »").changed() {
                 actions.push(DesignAction::Ndi(on));
+            }
+            if ndi_full {
+                ui.label(RichText::new("plein cadre").font(medium(11.5)).color(MUTED))
+                    .on_hover_text("La source NDI montre le plein cadre : Réglages → Habillage");
             }
             match (&ndi_status, ndi_on) {
                 (Some(Ok(_)), true) => {

@@ -1,5 +1,5 @@
 //! La page « Réglages » : la projection (texte, fond, transitions, écran), le découpage des slides,
-//! l'habillage (style, police, taille, alignement et couleurs des sous-titres, seul habillage des
+//! l'habillage (style, police, taille, alignement et couleurs des sous-titres et du plein cadre des
 //! sorties Web, NDI et HDMI), la diffusion (couleur de clé HDMI), les raccourcis, le mode PC modeste et l'entretien
 //! (sauvegardes, contrôle avant culte). Les réglages sont ceux du `settings.json` de la bêta, écrits
 //! avec les mêmes règles que la 2.x (écriture d'un coup, copie `.bak`).
@@ -7,13 +7,15 @@
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use po_design::full_frame::FullFrame;
 use po_design::graphics::{SubtitleLook, SubtitleStyle};
 use po_design::library::DesignBody;
 use po_design::tuning::{Tuning, Tunings};
-use po_design::{Align, BandPosition, IdentificationStyle, Rgba, parse_color};
+use po_design::{Align, BandPosition, IdentificationStyle, Rgba, VerticalPosition, parse_color};
 use po_settings::Settings;
 use serde_json::{Map, Value, json};
 
+use crate::designs::PreviewBody;
 use crate::icons::Icon;
 use crate::maintenance::{Check, Level};
 use crate::shortcuts::ACTIONS;
@@ -157,9 +159,7 @@ impl Tab {
         match self {
             Tab::Projection => "le texte, le fond, les transitions et l'écran de la salle",
             Tab::Slides => "le découpage des longs textes et des strophes",
-            Tab::Dressing => {
-                "le style, la police, la taille, l'alignement et les couleurs des sous-titres (Web, NDI, HDMI)"
-            }
+            Tab::Dressing => "le style, la police et les couleurs des sous-titres et du plein cadre (Web, NDI, HDMI)",
             Tab::Church => "le nom, le logo, le pasteur, les réseaux et les photos",
             Tab::Outputs => "la couleur de clé, la taille et la position du texte",
             Tab::Obs => "la scène suit le direct et le masquage",
@@ -193,6 +193,7 @@ pub struct Dressing {
 /// L'aperçu de la projection, puis celui des sous-titres.
 const PREVIEW_ROOM: &str = "reglages";
 const PREVIEW_SUBTITLES: &str = "habillage-sous-titres";
+const PREVIEW_FULL: &str = "habillage-plein-cadre";
 
 /// La page : un brouillon des réglages, enregistré d'un clic.
 #[derive(Default)]
@@ -582,7 +583,7 @@ impl SettingsView {
     /// Les aperçus voulus (rendus dans un fil à part, comme les designs) : seuls ceux qui manquent
     /// ou ont changé sont demandés. Le fil ne garde que la dernière demande : elle reprend donc
     /// tous les aperçus encore attendus.
-    fn want_previews(&mut self, ctx: &egui::Context, bodies: Vec<(&str, DesignBody)>) {
+    fn want_previews(&mut self, ctx: &egui::Context, bodies: Vec<(&str, PreviewBody)>) {
         if self.preview.is_none() {
             let Some(dir) = self.fonts_dir.clone() else { return };
             let wake = ctx.clone();
@@ -621,17 +622,22 @@ impl SettingsView {
         let settings = self.draft.as_ref().unwrap_or(current);
         let mut design = po_design::RoomDesign::from_projection(&settings.projection);
         design.identification.style = identification_style(settings);
-        self.want_previews(ctx, vec![(PREVIEW_ROOM, DesignBody::Room(design))]);
+        self.want_previews(ctx, vec![(PREVIEW_ROOM, PreviewBody::Design(DesignBody::Room(design)))]);
     }
 
-    /// L'aperçu des sous-titres avec le brouillon.
+    /// Les aperçus des sous-titres et du plein cadre avec le brouillon.
     fn refresh_dressing_previews(&mut self, ctx: &egui::Context, current: &Settings) {
         let Some(base) = self.dressing.clone() else { return };
         let settings = self.draft.as_ref().unwrap_or(current);
-        let t = Tunings::from_section(settings.other.get(SECTION_3));
+        let section = settings.other.get(SECTION_3);
+        let subtitles = Tunings::from_section(section).subtitles.apply_subtitles(&base.subtitles.1);
+        let full = FullFrame::from_section(section);
         self.want_previews(
             ctx,
-            vec![(PREVIEW_SUBTITLES, DesignBody::Subtitles(t.subtitles.apply_subtitles(&base.subtitles.1)))],
+            vec![
+                (PREVIEW_SUBTITLES, PreviewBody::Design(DesignBody::Subtitles(subtitles))),
+                (PREVIEW_FULL, PreviewBody::FullFrame(full)),
+            ],
         );
     }
 
@@ -1133,9 +1139,8 @@ fn weight_choice(ui: &mut Ui, id: &str, value: &mut u16) {
     });
 }
 
-/// Habillage : les sous-titres, seul habillage des sorties Web, NDI et HDMI. Ils partent du design
-/// choisi dans la page Designs ; « Personnaliser » remplace son style, sa police, sa taille, son
-/// alignement et ses couleurs.
+/// Habillage : les sous-titres, qui partent du design choisi dans la page Designs (« Personnaliser »
+/// remplace son style, sa police, sa taille, son alignement et ses couleurs), puis le plein cadre.
 fn dressing_tab(
     ui: &mut Ui,
     draft: &mut Settings,
@@ -1160,6 +1165,108 @@ fn dressing_tab(
     );
     if tunings != before {
         set_3(draft, po_design::tuning::KEY, tunings.to_value());
+    }
+    let mut full = FullFrame::from_section(draft.other.get(SECTION_3));
+    let before = full.clone();
+    group(
+        ui,
+        "Plein cadre",
+        "Tout le texte du slide, en grand, sur fond transparent : pour le panneau de texte d'une scène, comme le « Cadre doré » de Pgraphics. Les sous-titres ne changent pas.",
+        |ui| full_frame_ui(ui, &mut full, families, previews.get(PREVIEW_FULL)),
+    );
+    if full != before {
+        set_3(draft, po_design::full_frame::KEY, full.to_value());
+    }
+}
+
+/// Le plein cadre : ce que montre la source NDI, puis le texte, la référence et les marges.
+fn full_frame_ui(ui: &mut Ui, f: &mut FullFrame, families: &[String], preview: Option<&egui::TextureHandle>) {
+    preview_image(ui, preview, 480.0);
+    ui.add_space(4.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new("En doré, à droite : la place de la caméra dans la scène « Cadre doré ».")
+                .font(regular(11.5))
+                .color(MUTED),
+        )
+        .wrap(),
+    );
+    ui.add_space(8.0);
+    row(ui, "La source NDI montre", |ui| {
+        widgets::segmented(ui, &mut f.ndi, &[(false, "Les sous-titres"), (true, "Le plein cadre")]);
+    });
+    row(ui, "Sur le Web", |ui| {
+        ui.label(RichText::new("/ecran/plein-cadre (bouton « Web »)").font(regular(11.5)).color(FAINT));
+    });
+    ui.add_space(6.0);
+    row(ui, "Police", |ui| family_choice(ui, "plein-cadre-police", &mut f.family, families, None));
+    row(ui, "Graisse", |ui| weight_choice(ui, "plein-cadre-graisse", &mut f.weight));
+    row(ui, "Taille la plus grande (px en 1080p)", |ui| {
+        ui.add(egui::Slider::new(&mut f.size, 40.0..=240.0).integer())
+            .on_hover_text("Un texte long rapetisse tout seul jusqu'à tenir dans le cadre");
+    });
+    row(ui, "Capitales", |ui| {
+        ui.checkbox(&mut f.uppercase, "Tout en capitales");
+    });
+    row(ui, "Couleur du texte", |ui| {
+        rgba_alpha_edit(ui, &mut f.color);
+    });
+    row(ui, "Interligne", |ui| {
+        ui.add(egui::Slider::new(&mut f.line_height, 0.9..=2.0).step_by(0.05));
+    });
+    row(ui, "Ombre des lettres (flou, 0 : aucune)", |ui| {
+        ui.add(egui::Slider::new(&mut f.shadow, 0.0..=40.0).integer());
+    });
+    row(ui, "Référence sous le texte", |ui| {
+        ui.checkbox(&mut f.show_reference, "Afficher « Jean 3:16 », le cantique ou la prédication");
+    });
+    if f.show_reference {
+        row(ui, "Taille de la référence", |ui| {
+            ui.add(egui::Slider::new(&mut f.reference_size, 20.0..=120.0).integer());
+        });
+        row(ui, "Couleur de la référence", |ui| {
+            rgba_alpha_edit(ui, &mut f.reference_color);
+        });
+    }
+    row(ui, "Alignement", |ui| {
+        widgets::segmented(
+            ui,
+            &mut f.align,
+            &[(Align::Left, "À gauche"), (Align::Center, "Centré"), (Align::Right, "À droite")],
+        );
+    });
+    row(ui, "Position", |ui| {
+        widgets::segmented(
+            ui,
+            &mut f.position,
+            &[
+                (VerticalPosition::Top, "En haut"),
+                (VerticalPosition::Center, "Au centre"),
+                (VerticalPosition::Bottom, "En bas"),
+            ],
+        );
+    });
+    row(ui, "Marge à gauche et à droite (%)", |ui| {
+        ui.add(egui::Slider::new(&mut f.margin_x, 2.0..=25.0).step_by(0.5));
+    });
+    if !f.clears_golden_camera() {
+        ui.label(
+            RichText::new("Sous 7 %, la caméra du « Cadre doré » peut cacher la fin des lignes du bas.")
+                .font(regular(11.5))
+                .color(WARN),
+        );
+    }
+    row(ui, "Marge en haut et en bas (%)", |ui| {
+        ui.add(egui::Slider::new(&mut f.margin_y, 2.0..=25.0).step_by(0.5));
+    });
+    row(ui, "Nouveau slide", |ui| {
+        ui.checkbox(&mut f.fade, "Entrer en fondu");
+    });
+    ui.add_space(4.0);
+    if widgets::button_at(ui, widgets::Size::Small, None, "Reprendre les valeurs d'origine", Tone::Secondary, true)
+        .clicked()
+    {
+        *f = FullFrame { ndi: f.ndi, ..FullFrame::default() };
     }
 }
 
